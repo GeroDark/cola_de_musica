@@ -154,8 +154,17 @@ Para cambiar una decisión, no se borra: se marca como reemplazada y se agrega u
   - **Tipografía:** Plus Jakarta Sans (Google Fonts) con respaldo en las fuentes del sistema si no hay internet.
   - **Paleta:** violeta → magenta → rosa, propia. No imita a ninguna app comercial.
 
+
+## D-025 — Git y GitHub
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada (lo pidió el usuario)
+- **Decisión:** el proyecto vive en https://github.com/GeroDark/cola_de_musica (rama `main`, repositorio **público**). Al cerrar cada fase, después de las comprobaciones, se hace un commit con un mensaje que describe la fase y se sube a `main`.
+- **Cuidados:**
+  - `data/`, que tiene el token del host, `.env` y `.venv/` están en `.gitignore`. Antes de cada commit se revisa qué entra.
+  - `.gitattributes` fuerza CRLF en los `.cmd` (D-022). El resto se guarda con LF.
+- **Motivo:** tener historial y respaldo. Es un proyecto de una sola persona, así que alcanza con trabajar directo en `main`, sin ramas ni pull requests.
+
 ---
 
 ## Preguntas abiertas
 - [x] ~~¿Confirmas D-001 a D-009?~~ Confirmadas el 2026-11-26.
-- [ ] ¿Se usará git? (La carpeta todavía no es un repositorio.)
+- [x] ~~¿Se usará git?~~ Sí, con GitHub (D-025), desde el 2026-11-27.

@@ -5,6 +5,7 @@ App web que corre en la PC del host (la que está conectada al parlante). Cualqu
 - **Especificación original:** la pegó el usuario en la primera conversación (resumida en este archivo).
 - **Decisiones:** ver [DECISIONES.md](DECISIONES.md). Cada decisión nueva se anota ahí con su fecha.
 - **Estado:** marcar `[x]` a medida que se completen las tareas.
+- **Repositorio:** https://github.com/GeroDark/cola_de_musica (rama `main`).
 
 ---
 
@@ -20,7 +21,7 @@ App web que corre en la PC del host (la que está conectada al parlante). Cualqu
 | E | Límites y votación para saltar | ⬜ Pendiente |
 | F | README, firewall y pulido final | ⬜ Pendiente |
 
-Regla de trabajo: **al terminar cada fase, Claude corre las comprobaciones (tests, servidor, prueba de punta a punta), informa los resultados y espera el OK antes de seguir.** Para probar varios usuarios: ventanas de incógnito o el celular.
+Regla de trabajo: **al terminar cada fase, Claude corre las comprobaciones (tests, servidor, prueba de punta a punta), informa los resultados y espera el OK antes de seguir.** Después hace commit y push a GitHub (D-025). Para probar varios usuarios: ventanas de incógnito o el celular.
 
 ---
 
