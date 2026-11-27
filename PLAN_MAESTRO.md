@@ -1,0 +1,213 @@
+# Plan maestro — Rocola de oficina
+
+App web que corre en la PC del host (la que está conectada al parlante). Cualquiera en la misma red agrega canciones de YouTube a una cola compartida, que se reparte por turnos entre usuarios.
+
+- **Especificación original:** la pegó el usuario en la primera conversación (resumida en este archivo).
+- **Decisiones:** ver [DECISIONES.md](DECISIONES.md). Cada decisión nueva se anota ahí con su fecha.
+- **Estado:** marcar `[x]` a medida que se completen las tareas.
+
+---
+
+## Estado general
+
+| Fase | Descripción | Estado |
+|---|---|---|
+| 0 | Plan, estructura y endpoints | ✅ Aprobado |
+| A | `queue_logic.py` + tests | ✅ Hecha (33 tests) |
+| B | Backend FastAPI + WebSocket + persistencia | ✅ Hecha (81 tests en total + prueba de punta a punta) |
+| C | Página de usuario (**estética**, D-016) + lanzador `Iniciar Rocola.cmd` | ✅ Hecha (prueba en navegador real) — esperando OK |
+| D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ⬜ Pendiente |
+| E | Límites y votación para saltar | ⬜ Pendiente |
+| F | README, firewall y pulido final | ⬜ Pendiente |
+
+Regla de trabajo: **al terminar cada fase, Claude corre las comprobaciones (tests, servidor, prueba de punta a punta), informa los resultados y espera el OK antes de seguir.** Para probar varios usuarios: ventanas de incógnito o el celular.
+
+---
+
+## Stack
+
+- Python 3.11+ (en esta PC hay 3.14), FastAPI + Uvicorn, WebSockets nativos de FastAPI.
+- yt-dlp para buscar (`ytsearch8:<texto>`, sin API key) y para leer metadatos de links pegados.
+- Frontend en HTML + JS vanilla + CSS, sin build. Responsive.
+- Estado en memoria, guardado en `data/state.json`.
+- Reproducción con la YouTube IFrame Player API en la pestaña del host.
+- Arranque con doble clic en `Iniciar Rocola.cmd` (D-022) o con `python run.py`.
+
+## Estructura de archivos
+
+```
+Automatizador musica/          ← raíz del proyecto (ver D-001)
+  PLAN_MAESTRO.md
+  DECISIONES.md
+  Iniciar Rocola.cmd    ← doble clic: prepara el entorno, arranca, muestra links + QR y abre el host (D-022)
+  run.py                ← detecta la IP local, imprime los links y el QR, arranca uvicorn en 0.0.0.0:8000
+  requirements.txt
+  requirements-dev.txt  ← + playwright (solo para scripts/ui_check.py)
+  pyproject.toml        ← configuración de pytest
+  .env.example
+  README.md
+  app/
+    __init__.py
+    config.py           ← límites y ajustes (valores por defecto + .env)
+    queue_logic.py      ← algoritmo de turnos, funciones puras, sin I/O
+    state.py            ← estado global y guardado atómico en JSON (sin lock, ver D-019)
+    youtube.py          ← búsqueda, parseo de links, metadatos, caché
+    hub.py              ← conexiones WebSocket, manejo de mensajes, difusión (D-020)
+    main.py             ← create_app(): rutas HTTP + endpoint /ws
+  static/
+    index.html  app.js      ← usuarios
+    host.html   host.js     ← host
+    styles.css              ← compartido
+  data/
+    state.json          ← se crea solo (está en .gitignore)
+  tests/
+    test_queue_logic.py
+    test_api.py         ← HTTP + WebSocket + persistencia, con YouTube falso
+    test_youtube.py     ← parseo de links
+  scripts/
+    ui_check.py         ← prueba en navegador real (Chrome) con capturas, celular + escritorio (D-023)
+```
+
+## Endpoints
+
+### HTTP
+| Método | Ruta | Para qué |
+|---|---|---|
+| GET | `/` | Página de usuario (`index.html`) |
+| GET | `/host?token=...` | Página del host. Con token inválido responde 403 |
+| GET | `/api/search?q=...` | Búsqueda en YouTube (8 resultados) o resolución de un link pegado. Devuelve `[{video_id, title, channel, duration, thumbnail}]` |
+| GET | `/api/share` | `{share_url, qr_svg}` para la tarjeta "Comparte este link" |
+| GET | `/static/*` | Archivos estáticos |
+
+### WebSocket `/ws`
+Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son JSON con la forma `{type, ...}`.
+
+**Cliente → servidor (usuarios)**
+| type | Datos | Efecto |
+|---|---|---|
+| `hello` | `client_id, nick` | Registro o reconexión |
+| `set_nick` | `nick` | Cambiar el nick (se anuncia en el feed) |
+| `add_song` | `video_id` | Agregar a mi lista (el servidor valida los límites) |
+| `remove_song` | `song_id` | Quitar una canción propia |
+| `reorder` | `song_ids[]` | Nuevo orden de mi lista |
+| `vote_skip` | — | Votar para saltar la canción actual |
+
+**Cliente → servidor (solo host, requiere token)**
+| type | Datos |
+|---|---|
+| `host_hello` | `token` |
+| `player_ended` | `song_id` → avanza a la siguiente |
+| `player_error` | `song_id, code` → la salta y la anuncia en el feed |
+| `player_progress` | `song_id, position, duration, paused` |
+| `host_play` / `host_pause` / `host_skip` | — |
+| `host_remove_song` | `song_id` (de cualquier usuario) |
+| `host_kick_user` / `host_clear_user` | `client_id` |
+| `host_clear_queue` | — |
+| `host_set_per_turn` | `n` (1 o 2) |
+
+**Servidor → cliente**
+| type | Contenido |
+|---|---|
+| `state` | Estado completo: canción actual + quién la pidió, cola proyectada, usuarios, feed, ajustes, votos |
+| `progress` | Mensaje liviano con la posición de la canción actual (ver D-008) |
+| `welcome` | `client_id`, nick aceptado |
+| `nick_taken` | `suggestion` |
+| `error` | `code, message` (límite alcanzado, canción repetida, etc.) |
+| `player_command` | Solo para el host: `load` / `play` / `pause` |
+| `kicked` | Se le avisa al usuario expulsado |
+
+---
+
+## Fase A — `queue_logic.py` + tests
+**Objetivo:** el algoritmo de cola justa, aislado y probado.
+
+- [x] Modelo: `User(client_id, nick, joined_seq, last_played_seq, songs[])` y `Song(song_id, video_id, title, duration, owner_id, added_at)`.
+- [x] Estado del turno actual: `turn_user_id` y cuántas canciones lleva en este turno (`turn_count`).
+- [x] `next_song(state) -> Song | None`: decide qué suena y actualiza el turno.
+- [x] `project_queue(state) -> list[Song]`: simula el orden completo sin modificar nada.
+- [x] Reglas (detalle en D-002 y D-003):
+  - El siguiente turno es para el usuario con canciones pendientes que lleva más tiempo sin sonar; los que nunca sonaron van primero, por orden de llegada.
+  - Cada turno toma hasta N canciones (N = 1 o 2).
+  - Un usuario sin canciones se salta.
+- [x] Tests (pytest):
+  - [x] alternancia básica A, B, C, A, B, C
+  - [x] usuario que llega tarde entra en el siguiente turno
+  - [x] N=2: A, A, B, B, …
+  - [x] usuario sin canciones se salta
+  - [x] eliminar una canción a mitad de turno
+  - [x] extras: la proyección coincide con lo que realmente suena; reordenar la lista propia
+
+**Cómo probar:** `.venv\Scripts\python -m pytest -v` (el venv ya está creado, ver D-013).
+
+## Fase B — Backend + WebSocket
+**Objetivo:** servidor funcionando, con estado persistente y difusión en vivo.
+
+- [x] `config.py`: valores por defecto, que se pueden cambiar en `.env` (python-dotenv).
+- [x] `state.py`: estado en memoria, guardado atómico (archivo temporal + reemplazo, con reintentos si Windows bloquea el archivo) en `data/state.json`, carga al arrancar. Si el JSON está corrupto, se guarda una copia y se arranca de cero.
+- [x] Token del host: se toma de `.env`; si no existe, se genera al primer arranque y se guarda en el estado.
+- [x] `youtube.py`: búsqueda con `extract_flat` en un hilo aparte (`asyncio.to_thread`, máximo 3 a la vez), parseo de links (`watch`, `youtu.be`, `music.youtube.com`, `shorts`, `embed`, `live`), caché de metadatos por `video_id`, detección de directos, logs de yt-dlp fuera de la terminal.
+- [x] `hub.py` + `main.py`: las rutas y el WebSocket de la tabla de arriba; difusión de `state` a todos los clientes en cada cambio. Ids públicos (D-017).
+- [x] Nicks: 2–20 caracteres, únicos entre los conectados (sin distinguir mayúsculas), con sugerencia si se repiten (`Ana` → `Ana2`).
+- [x] Feed de eventos (últimos 50).
+- [x] `run.py`: detecta la IP local (socket UDP hacia 8.8.8.8, sin enviar datos), imprime el link para compartir, el link del host y el QR en ASCII.
+
+**Comprobado (2026-11-26):**
+- `pytest`: 81 tests en verde, 5 corridas seguidas sin fallos intermitentes.
+- yt-dlp real: búsqueda de 8 resultados en ~1.8 s; links `youtu.be` y `music.youtube.com` en ~1.8 s; los directos se detectan (`is_live`); un video inexistente da un error claro.
+- `python run.py`: el banner muestra los links y el QR; IP detectada `192.168.0.157`.
+- HTTP por la IP de red: `/` 200, `/host` 403 sin token y 200 con token, `/api/share` y `/api/search` responden.
+- Prueba de punta a punta por WebSocket (host + 2 usuarios, canciones reales): orden Ana, Beto, Ana, Beto, Ana; `load` al host; progreso visible para los demás; `player_ended` pasa a la siguiente; cambio de nick en vivo; nick repetido con sugerencia; vaciar + saltar da `stop`.
+- Reinicio: se conservan el token, los usuarios y el feed.
+
+## Fase C — Página de usuario + lanzador
+- [x] Pantalla de nick la primera vez; `client_id` (UUID) + nick guardados en localStorage.
+- [x] Botón "Cambiar nick".
+- [x] "Sonando ahora": miniatura, título, quién la pidió, barra de progreso (interpolada en el cliente).
+- [x] Pestañas en móvil: Buscar | Mi lista | Cola | Personas. En escritorio se ven en columnas.
+- [x] Buscar: campo único para texto o link, resultados con botón "Agregar".
+- [x] Mi lista: reordenar con botones ↑ ↓ (funciona con el dedo en celular, ver D-009) y eliminar.
+- [x] Cola: orden proyectado con el nick de quien pidió cada canción; mis canciones resaltadas; aviso "Te toca en X canciones".
+- [x] Personas: conectados, con cuántas canciones tiene cada uno.
+- [x] Reconexión automática con espera creciente (1s, 2s, 4s… hasta 10s).
+- [x] Tema oscuro tipo app de música, **estético y cuidado** (D-016): tipografía, espaciado, transiciones, estados vacíos con estilo.
+
+- [x] Extras: tarjeta "Sonando ahora" con fondo ambiental difuminado de la miniatura y ecualizador animado; "en ~X min" por canción; avisos (toasts); estados vacíos; skeleton al buscar; pegar un link busca al instante; aviso "¡Está sonando tu canción!".
+- [x] `Iniciar Rocola.cmd`: doble clic → entorno + dependencias (solo si cambió `requirements.txt`) + yt-dlp al día + servidor + abre la página del host.
+
+**Comprobado (2026-11-27)** con `scripts/ui_check.py` (Chrome real, YouTube real):
+- Ana en celular (390×844), Beto en escritorio (1440×900), Carla en celular, Dani en tablet (1024×768).
+- Modal de nick → entrar; búsqueda real; agregar 3 + 2 canciones; la cola alterna (Beto, Ana, Beto, Ana) y se actualiza en vivo en otra ventana.
+- Reordenar ↑↓ y quitar funcionan; "ana" repetido → sugerencia "ana2" con un toque; recargar no vuelve a pedir el nick; cambio de nick visible para los demás y en la actividad.
+- Sin errores en la consola del navegador. Capturas revisadas a mano en celular, tablet y escritorio.
+- `Iniciar Rocola.cmd` lanzado desde otra carpeta: instala la primera vez, la segunda arranca directo; el servidor responde.
+
+## Fase D — Página del host
+- [ ] `/host?token=...` protegida por token.
+- [ ] Reproductor de YouTube grande (IFrame API).
+- [ ] Botón "Iniciar reproducción" la primera vez (el navegador bloquea el autoplay hasta que haya un clic).
+- [ ] Al terminar una canción (evento ENDED) → `player_ended` → el servidor responde con la siguiente.
+- [ ] Errores 101/150 (no se puede embeber) y 2/5/100 (falla) → se salta sola y se avisa en el feed.
+- [ ] Cola vacía → mensaje "Esperando canciones…" y la reproducción se reanuda sola cuando alguien agrega una.
+- [ ] Progreso enviado cada ~2 s.
+- [ ] Tarjeta "Comparte este link": URL, botón Copiar y QR.
+- [ ] Controles: play/pausa, saltar, eliminar cualquier canción, expulsar o limpiar a un usuario, vaciar la cola, canciones por turno (1/2).
+- [ ] El host también puede agregar canciones como un usuario más (con su propio nick).
+
+**Cómo probar:** abrir el link del host en la PC del parlante, agregar canciones desde el celular, dejar que termine una y comprobar que pasa a la siguiente; probar un video que no se pueda embeber.
+
+## Fase E — Límites y votación
+- [ ] Máximo 5 canciones pendientes por usuario.
+- [ ] Duración máxima de 10 minutos (los videos en vivo o sin duración se rechazan).
+- [ ] Sin repetidos: rechazar si ya está en la cola o sonó en los últimos 30 minutos.
+- [ ] Votar para saltar: si vota **más** del 50% de los conectados, se salta. Los votos se borran al cambiar de canción.
+- [ ] Mensajes de error claros en la interfaz.
+- [ ] Tests de los límites.
+
+**Cómo probar:** intentar agregar una sexta canción, una de más de 10 minutos y una repetida; votar desde 2 de 3 ventanas.
+
+## Fase F — README y cierre
+- [ ] README: instalación, uso, configuración `.env`, problemas comunes.
+- [ ] Comando de PowerShell para el firewall:
+  `New-NetFirewallRule -DisplayName "Rocola 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private`
+- [ ] Nota: la red WiFi tiene que estar como perfil "Privada" en Windows.
+- [ ] Revisión final de punta a punta con varios dispositivos.

@@ -1,0 +1,9 @@
+# Normaliza los saltos de línea en el repo (LF) y deja que cada sistema use los suyos al hacer checkout.
+* text=auto
+
+# Los scripts .cmd/.bat de Windows necesitan CRLF: con LF fallan los goto y las etiquetas (D-022).
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.png binary
+*.jpg binary
