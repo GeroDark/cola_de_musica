@@ -98,10 +98,12 @@ def join(ws, client_id: str, nick: str) -> dict:
     return wait_state(ws, lambda st: any(u["id"] == welcome["id"] for u in st["users"]))
 
 
-def join_host(ws) -> None:
+def join_host(ws) -> dict:
+    """Conecta como host. Devuelve el primer comando del reproductor (load o stop)."""
     recv_until(ws, "state")
     ws.send_json({"type": "host_hello", "token": TOKEN})
     recv_until(ws, "host_welcome")
+    return recv_until(ws, "player_command")
 
 
 # ------------------------------------------------------------------ HTTP
@@ -306,9 +308,64 @@ def test_host_que_se_conecta_tarde_recibe_la_cancion_actual(client: TestClient):
         join(ana, "cliente-ana-0001", "Ana")
         add_songs(ana, VID[:1])
         with client.websocket_connect("/ws") as host:
-            join_host(host)
-            cmd = recv_until(host, "player_command")
+            cmd = join_host(host)
             assert cmd["action"] == "load" and cmd["video_id"] == VID[0]
+
+
+def test_solo_una_pestana_de_host_reproduce(client: TestClient):
+    """Con dos pestañas de host abiertas, solo una suena; la otra queda en espera (D-026)."""
+    with client.websocket_connect("/ws") as h1, client.websocket_connect("/ws") as ana:
+        join_host(h1)
+        join(ana, "cliente-ana-0001", "Ana")
+        add_songs(ana, VID[:2])
+        cmd = recv_until(h1, "player_command")
+        assert cmd["action"] == "load" and cmd["paused"] is False
+
+        # una pestaña nueva toma el reproductor: la anterior pasa a espera
+        with client.websocket_connect("/ws") as h2:
+            cmd2 = join_host(h2)
+            assert cmd2["action"] == "load" and cmd2["song_id"] == cmd["song_id"]
+            assert recv_until(h1, "player_command")["action"] == "standby"
+
+            # los avisos de la pestaña en espera se ignoran
+            h1.send_json({"type": "player_ended", "song_id": cmd["song_id"]})
+            h1.send_json({"type": "no-existe"})  # al recibir este error, el "ended" ya se procesó
+            recv_until(h1, "error")
+            h2.send_json({"type": "player_progress", "song_id": cmd["song_id"], "position": 10,
+                          "duration": 200, "paused": False})
+            # solo hay progreso si la canción sigue siendo la actual
+            assert recv_until(h2, "progress")["position"] == 10
+
+            # "Reproducir aquí" en la primera la recupera
+            h1.send_json({"type": "host_take_player"})
+            assert recv_until(h1, "player_command")["action"] == "load"
+            assert recv_until(h2, "player_command")["action"] == "standby"
+
+        # una reconexión (takeover=false) no le quita el reproductor a la pestaña activa
+        with client.websocket_connect("/ws") as h3:
+            recv_until(h3, "state")
+            h3.send_json({"type": "host_hello", "token": TOKEN, "takeover": False})
+            recv_until(h3, "host_welcome")
+            assert recv_until(h3, "player_command")["action"] == "standby"
+
+
+def test_reconexion_del_host_sin_reproductor_lo_toma(client: TestClient):
+    with client.websocket_connect("/ws") as host:
+        recv_until(host, "state")
+        host.send_json({"type": "host_hello", "token": TOKEN, "takeover": False})
+        recv_until(host, "host_welcome")
+        assert recv_until(host, "player_command")["action"] == "stop"  # nada sonando
+        assert wait_state(host, lambda st: st["host_online"])["host_online"] is True
+
+
+def test_tomar_el_reproductor_sin_nada_sonando_saca_de_la_espera(client: TestClient):
+    with client.websocket_connect("/ws") as h1, client.websocket_connect("/ws") as h2:
+        assert join_host(h1)["action"] == "stop"
+        assert join_host(h2)["action"] == "stop"
+        assert recv_until(h1, "player_command")["action"] == "standby"
+        h1.send_json({"type": "host_take_player"})
+        assert recv_until(h1, "player_command")["action"] == "stop"  # sale de la espera
+        assert recv_until(h2, "player_command")["action"] == "standby"
 
 
 def test_controles_del_host(client: TestClient):
@@ -383,6 +440,10 @@ def test_estado_sobrevive_al_reinicio(data_file: Path):
         state = recv_until(ws, "state")
         assert state["now_playing"]["video_id"] == VID[0]
         assert [s["video_id"] for s in state["queue"]] == VID[1:3]
+        # tras reiniciar, la canción queda en pausa: el host la carga sin arrancarla sola
+        ws.send_json({"type": "host_hello", "token": TOKEN})
+        cmd = recv_until(ws, "player_command")
+        assert cmd["action"] == "load" and cmd["paused"] is True
 
 
 def test_token_generado_se_guarda_y_se_reutiliza(tmp_path: Path):

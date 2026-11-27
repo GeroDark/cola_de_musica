@@ -42,7 +42,9 @@ def create_app(settings: Settings | None = None, yt: YouTubeLike | None = None) 
     app.state.hub = hub
     app.state.settings = settings
     app.state.share_url = share_url
-    app.state.host_url = f"{share_url}/host?token={state.host_token}"
+    # El host se abre en esta misma PC y por "localhost", no por IP: YouTube rechaza con error 150
+    # muchos videos de sellos discográficos cuando la página que los embebe está en una IP (D-028).
+    app.state.host_url = f"http://localhost:{settings.port}/host?token={state.host_token}"
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)

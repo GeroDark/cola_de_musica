@@ -2,12 +2,214 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09080d">
+  <!-- El link del host lleva el token: a YouTube y a Google Fonts solo les llega el origen, nunca la URL completa -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Rocola — Host</title>
+  <script>
+    // YouTube rechaza (error 150) muchos videos de sellos cuando la página que los embebe está
+    // en una IP; con "localhost" suenan todos (D-028). 127.0.0.1 es esta misma PC: se cambia solo.
+    if (location.hostname === "127.0.0.1") location.replace("http://localhost:" + location.port + location.pathname + location.search);
+  </script>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💿</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://www.youtube.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body style="font-family:system-ui;background:#111;color:#eee;padding:2rem">
-  <!-- Página provisional: se reemplaza en la Fase D -->
-  <h1>🎛️ Rocola — Host</h1>
-  <p>El reproductor y los controles se construyen en la Fase D.</p>
+<body data-role="host" data-tab="queue">
+  <div class="ambient" id="ambient"></div>
+  <div class="conn-banner" id="connBanner">Sin conexión · reconectando…</div>
+
+  <header class="topbar">
+    <div class="brand"><span class="vinyl" id="brandVinyl"></span><span>Rocola</span><small>Host</small></div>
+    <div class="topbar-right">
+      <button class="btn btn-ghost btn-sm" id="joinBtn" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        Pedir canciones
+      </button>
+      <button class="me-chip" id="meChip" type="button" aria-label="Cambiar nick" hidden>
+        <span class="conn-dot" id="connDot"></span>
+        <span class="avatar sm" id="meAvatar"></span>
+        <span class="nick" id="meNick"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout host-layout">
+    <div class="host-main">
+      <!-- Aviso si el host se abrió por IP (D-028) -->
+      <div class="host-notice" id="ipNotice" hidden>
+        <span class="host-notice-ico">⚠️</span>
+        <div>
+          <b>Abriste el host por IP.</b> YouTube bloquea así muchos videos oficiales (se saltarían solos).
+          Si esta es la PC de la rocola, ábrelo como <a id="localhostLink" href="#">localhost</a>.
+        </div>
+      </div>
+
+      <!-- Reproductor + "sonando ahora" + controles -->
+      <section class="stage-card" aria-label="Reproductor">
+        <div class="stage" id="stage" data-mode="loading">
+          <div id="player"></div>
+          <div class="stage-overlay" id="stageOverlay"></div>
+        </div>
+        <section class="hero is-idle" id="hero" aria-live="polite"></section>
+        <div class="transport">
+          <button class="play-btn" id="playBtn" type="button" aria-label="Reproducir" disabled></button>
+          <button class="ctrl-btn" id="skipBtn" type="button" disabled>
+            <svg viewBox="0 0 24 24"><path d="M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83Z" fill="currentColor"/><rect x="17" y="5" width="2.8" height="14" rx="1.2" fill="currentColor"/></svg>
+            Saltar
+          </button>
+          <span class="transport-spacer"></span>
+          <div class="seg" role="group" aria-label="Canciones por turno">
+            <span class="seg-label">Por turno</span>
+            <button type="button" data-per-turn="1" aria-pressed="false">1</button>
+            <button type="button" data-per-turn="2" aria-pressed="false">2</button>
+          </div>
+          <button class="btn btn-danger" id="clearQueueBtn" type="button" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>
+            Vaciar cola
+          </button>
+        </div>
+      </section>
+
+      <div class="turn-pill" id="turnPill" hidden></div>
+
+      <div class="panels host-panels">
+        <section class="panel" data-panel="search" aria-labelledby="h-search">
+          <div class="panel-head"><h2 id="h-search">Buscar</h2></div>
+          <form class="search" id="searchForm" role="search" autocomplete="off">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="searchInput" type="search" name="q" placeholder="Canción, artista o link de YouTube" enterkeyhint="search" maxlength="200" aria-label="Buscar">
+            <button class="icon-btn-clear" id="searchClear" type="button" aria-label="Borrar" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+            <button class="btn btn-primary" type="submit">Buscar</button>
+          </form>
+          <div id="searchArea"></div>
+        </section>
+
+        <section class="panel" data-panel="mine" aria-labelledby="h-mine">
+          <div class="panel-head"><h2 id="h-mine">Mi lista</h2><span class="counter" id="mineCounter"></span></div>
+          <div id="mineArea"></div>
+        </section>
+      </div>
+    </div>
+
+    <aside class="host-side">
+      <!-- Comparte este link -->
+      <section class="share-card" aria-labelledby="h-share">
+        <button class="qr-box" id="qrBox" type="button" aria-label="Ampliar código QR"></button>
+        <div class="share-body">
+          <div class="eyebrow" id="h-share">Comparte este link</div>
+          <div class="share-url" id="shareUrl">…</div>
+          <p class="share-hint">Misma red WiFi · escanea el QR o abre el link</p>
+          <div class="share-actions">
+            <button class="btn btn-primary btn-sm" id="copyBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+              <span>Copiar</span>
+            </button>
+            <button class="btn btn-ghost btn-sm" id="qrBigBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+              Ampliar
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" data-panel="queue" aria-labelledby="h-queue">
+        <div class="panel-head"><h2 id="h-queue">Cola</h2><span class="meta" id="queueMeta"></span></div>
+        <div id="queueArea"></div>
+      </section>
+
+      <section class="panel" data-panel="people" aria-labelledby="h-people">
+        <div class="panel-head"><h2 id="h-people">Personas</h2><span class="meta" id="peopleMeta"></span></div>
+        <div id="peopleArea"></div>
+        <div class="panel-sub">
+          <div class="panel-head"><h2>Actividad</h2></div>
+          <div id="feedArea"></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <nav class="tabbar" aria-label="Secciones">
+    <button class="tab" data-tab="queue" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h13M3 12h13M3 18h9"/><path d="m17 15 4 3-4 3z" fill="currentColor"/></svg>
+      Cola<span class="badge" id="badgeQueue" hidden></span>
+    </button>
+    <button class="tab" data-tab="people" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>
+      Personas
+    </button>
+    <button class="tab" data-tab="search" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      Buscar
+    </button>
+    <button class="tab" data-tab="mine" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      Mi lista<span class="badge" id="badgeMine" hidden></span>
+    </button>
+  </nav>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- Elegir / cambiar nick (el host también puede pedir canciones) -->
+  <div class="modal" id="nickModal" hidden>
+    <form class="modal-card" id="nickForm" autocomplete="off">
+      <button class="icon-btn modal-close" id="nickClose" type="button" aria-label="Cerrar" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <span class="vinyl big"></span>
+      <h2 id="nickTitle">Pide canciones tú también</h2>
+      <p class="lead" id="nickLead"></p>
+      <div class="field">
+        <input id="nickInput" maxlength="20" placeholder="Tu nick" aria-label="Nick" autocapitalize="words" enterkeyhint="go">
+        <div class="field-hint"><span>Entre 2 y 20 caracteres</span><span id="nickCount">0/20</span></div>
+        <div class="field-error" id="nickError" hidden></div>
+      </div>
+      <button class="btn btn-primary btn-block" id="nickSubmit" type="submit">Entrar</button>
+    </form>
+  </div>
+
+  <div class="modal" id="kickedModal" hidden>
+    <div class="modal-card">
+      <div style="font-size:44px;line-height:1;margin-bottom:14px">🚪</div>
+      <h2>Saliste de la rocola</h2>
+      <p class="lead" id="kickedText">Tu usuario fue expulsado.</p>
+      <button class="btn btn-ghost btn-block" id="kickedBack" type="button">Volver a entrar</button>
+    </div>
+  </div>
+
+  <!-- Confirmar acciones del host -->
+  <div class="modal" id="confirmModal" hidden>
+    <div class="modal-card">
+      <div class="confirm-ico" id="confirmIco">⚠️</div>
+      <h2 id="confirmTitle"></h2>
+      <p class="lead" id="confirmText"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="confirmCancel" type="button">Cancelar</button>
+        <button class="btn btn-danger-solid" id="confirmOk" type="button">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR en grande para escanear de lejos -->
+  <div class="modal qr-modal" id="qrModal" hidden>
+    <div class="qr-modal-card" role="dialog" aria-label="Código QR para unirse">
+      <div class="qr-big" id="qrBig"></div>
+      <div class="qr-modal-text">
+        <div class="eyebrow">Escanea para pedir canciones</div>
+        <div class="qr-modal-url" id="qrBigUrl"></div>
+      </div>
+      <p class="qr-modal-close">Toca en cualquier parte para cerrar</p>
+    </div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+  <script src="/static/host.js" defer></script>
 </body>
 </html>

@@ -1,6 +1,10 @@
-/* Rocola de oficina — página de usuario.
+/* Rocola de oficina — página de usuario (y base de la página del host).
  * El servidor tiene la última palabra: aquí solo se muestra el estado que llega por
  * WebSocket y se envían acciones (D-012). JS vanilla, sin build.
+ *
+ * En /host (body[data-role="host"]) este mismo archivo dibuja los paneles con los
+ * botones extra del host, y host.js se engancha con los eventos "rocola:open" y
+ * "rocola:message" y con window.Rocola (D-027).
  */
 "use strict";
 
@@ -76,6 +80,13 @@
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     queue: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h13M3 12h13M3 18h9"/><path d="m17 15 4 3-4 3z" fill="currentColor"/></svg>',
     users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>',
+    userX: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m17 8 5 5M22 8l-5 5"/></svg>',
+    listX: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12M3 12h8M3 18h6"/><path d="m15 14 6 6M21 14l-6 6"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2Z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor"/></svg>',
+    skip: '<svg viewBox="0 0 24 24"><path d="M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83Z" fill="currentColor"/><rect x="17" y="5" width="2.8" height="14" rx="1.2" fill="currentColor"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
+    expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
     wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>',
   };
 
@@ -85,6 +96,9 @@
   };
 
   // ================================================================ estado del cliente
+
+  const IS_HOST = document.body.dataset.role === "host";
+  const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
   const LS_ID = "rocola.client_id";
   const LS_NICK = "rocola.nick";
@@ -122,14 +136,16 @@
     ws.onopen = () => {
       retry = 0;
       setConnected(true);
+      emit("rocola:open");
       if (me.nick) send({ type: "hello", client_id: clientId, nick: me.nick });
-      else openNick("join");
+      else if (!IS_HOST) openNick("join"); // el host elige nick recién cuando quiere pedir algo
     };
 
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       handle(msg);
+      emit("rocola:message", msg);
     };
 
     ws.onclose = () => {
@@ -141,12 +157,12 @@
     };
   }
 
-  function send(obj) {
+  function send(obj, quiet = false) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
       return true;
     }
-    toast("Sin conexión con la rocola. Reintentando…", "error");
+    if (!quiet) toast("Sin conexión con la rocola. Reintentando…", "error");
     return false;
   }
 
@@ -221,6 +237,7 @@
   }
 
   function handleError(msg) {
+    if (msg.code === "bad_token") return; // lo muestra host.js
     if (pendingAdds.size) {
       pendingAdds.clear();
       renderSearch();
@@ -310,7 +327,12 @@
       heroKey = "idle";
       hero.className = "hero is-idle";
       ambient.classList.remove("on");
-      hero.innerHTML = `
+      hero.innerHTML = IS_HOST ? `
+        <div class="hero-idle-text">
+          <div class="eyebrow" style="color:var(--muted)">Nada sonando</div>
+          <h1>La cola está vacía</h1>
+          <p>Apenas alguien agregue una canción, empieza a sonar sola.</p>
+        </div>` : `
         <span class="vinyl big paused"></span>
         <div class="hero-idle-text">
           <div class="eyebrow" style="color:var(--muted)">La rocola está en silencio</div>
@@ -526,7 +548,8 @@
             <div class="row-title" title="${esc(s.title)}">${esc(s.title)}</div>
             <div class="row-sub">${avatar(s.owner_nick, s.owner, "sm")}<span class="ellipsis">${esc(s.owner_nick)}</span><span class="sep">·</span><span>${fmtTime(s.duration)}</span></div>
           </div>
-          <div class="row-side">${mine ? '<span class="tag me">Tú</span>' : `<span class="eta">~${esc(fmtWait(waitBefore(i)))}</span>`}</div>
+          <div class="row-side">${mine ? '<span class="tag me">Tú</span>' : `<span class="eta">~${esc(fmtWait(waitBefore(i)))}</span>`}${IS_HOST
+            ? `<button class="icon-btn danger" data-host-remove="${esc(s.song_id)}" title="Quitar de la cola" aria-label="Quitar de la cola">${ICON.trash}</button>` : ""}</div>
         </li>`;
     }).join("")}</ul>`;
   }
@@ -557,6 +580,10 @@
             <div class="row-sub">${esc(sub)}</div>
           </div>
           ${isMe ? '<span class="tag me">Tú</span>' : ""}
+          ${IS_HOST ? `<div class="row-side host-actions">
+            <button class="icon-btn" data-clear-user="${esc(u.id)}" data-nick="${esc(u.nick)}" ${u.pending ? "" : "disabled"} title="Vaciar su lista" aria-label="Vaciar la lista de ${esc(u.nick)}">${ICON.listX}</button>
+            ${isMe ? "" : `<button class="icon-btn danger" data-kick="${esc(u.id)}" data-nick="${esc(u.nick)}" title="Expulsar" aria-label="Expulsar a ${esc(u.nick)}">${ICON.userX}</button>`}
+          </div>` : ""}
         </li>`;
     }).join("")}</ul>`;
   }
@@ -621,12 +648,13 @@
     nickMode = mode;
     const modal = $("#nickModal");
     const input = $("#nickInput");
-    $("#nickTitle").textContent = mode === "join" ? "¡Bienvenido a la Rocola!" : "Cambiar nick";
-    $("#nickLead").textContent = mode === "join"
-      ? "Elige un nick para pedir canciones. Así sabrán quién puso cada tema."
-      : "Todos verán tu nuevo nick al instante.";
+    $("#nickTitle").textContent = mode === "change" ? "Cambiar nick" : IS_HOST ? "Pide canciones tú también" : "¡Bienvenido a la Rocola!";
+    $("#nickLead").textContent = mode === "change"
+      ? "Todos verán tu nuevo nick al instante."
+      : IS_HOST ? "Elige un nick: tus canciones entran en la ronda como las de cualquiera."
+      : "Elige un nick para pedir canciones. Así sabrán quién puso cada tema.";
     $("#nickSubmit").textContent = mode === "join" ? "Entrar" : "Guardar";
-    $("#nickClose").hidden = mode === "join";
+    $("#nickClose").hidden = mode === "join" && !IS_HOST;
     $("#nickError").hidden = true;
     $("#kickedModal").hidden = true;
     if (prefill !== undefined) input.value = prefill;
@@ -731,12 +759,22 @@
   $("#nickForm").addEventListener("submit", (e) => { e.preventDefault(); submitNick($("#nickInput").value); });
   $("#kickedBack").addEventListener("click", () => openNick("join"));
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && nickMode === "change" && !$("#nickModal").hidden) closeNick();
+    if (e.key === "Escape" && (nickMode === "change" || IS_HOST) && !$("#nickModal").hidden) closeNick();
   });
+
+  // ================================================================ API para host.js
+
+  window.Rocola = {
+    IS_HOST, ICON, esc, fmtTime, plural, setHTML, toast, send, openNick,
+    get state() { return state; },
+    get registered() { return registered; },
+  };
 
   // ================================================================ arranque
 
-  setTab(sessionStorage.getItem(SS_TAB) || "search", false);
+  setTab(sessionStorage.getItem(SS_TAB) || (IS_HOST ? "queue" : "search"), false);
   renderSearch();
-  connect();
+  // se conecta cuando ya corrieron todos los scripts (host.js escucha "rocola:open")
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", connect, { once: true });
+  else connect();
 })();

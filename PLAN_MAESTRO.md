@@ -16,8 +16,8 @@ App web que corre en la PC del host (la que está conectada al parlante). Cualqu
 | 0 | Plan, estructura y endpoints | ✅ Aprobado |
 | A | `queue_logic.py` + tests | ✅ Hecha (33 tests) |
 | B | Backend FastAPI + WebSocket + persistencia | ✅ Hecha (81 tests en total + prueba de punta a punta) |
-| C | Página de usuario (**estética**, D-016) + lanzador `Iniciar Rocola.cmd` | ✅ Hecha (prueba en navegador real) — esperando OK |
-| D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ⬜ Pendiente |
+| C | Página de usuario (**estética**, D-016) + lanzador `Iniciar Rocola.cmd` | ✅ Hecha (prueba en navegador real) |
+| D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ✅ Hecha (84 tests + prueba en navegador real) — esperando OK |
 | E | Límites y votación para saltar | ⬜ Pendiente |
 | F | README, firewall y pulido final | ⬜ Pendiente |
 
@@ -43,7 +43,7 @@ Automatizador musica/          ← raíz del proyecto (ver D-001)
   Iniciar Rocola.cmd    ← doble clic: prepara el entorno, arranca, muestra links + QR y abre el host (D-022)
   run.py                ← detecta la IP local, imprime los links y el QR, arranca uvicorn en 0.0.0.0:8000
   requirements.txt
-  requirements-dev.txt  ← + playwright (solo para scripts/ui_check.py)
+  requirements-dev.txt  ← + playwright (solo para scripts/ui_check.py y host_check.py)
   pyproject.toml        ← configuración de pytest
   .env.example
   README.md
@@ -57,7 +57,7 @@ Automatizador musica/          ← raíz del proyecto (ver D-001)
     main.py             ← create_app(): rutas HTTP + endpoint /ws
   static/
     index.html  app.js      ← usuarios
-    host.html   host.js     ← host
+    host.html   host.js     ← host (host.html también usa app.js, D-027)
     styles.css              ← compartido
   data/
     state.json          ← se crea solo (está en .gitignore)
@@ -67,6 +67,7 @@ Automatizador musica/          ← raíz del proyecto (ver D-001)
     test_youtube.py     ← parseo de links
   scripts/
     ui_check.py         ← prueba en navegador real (Chrome) con capturas, celular + escritorio (D-023)
+    host_check.py       ← lo mismo para la página del host: reproductor, controles, pestañas (Fase D)
 ```
 
 ## Endpoints
@@ -96,13 +97,14 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 **Cliente → servidor (solo host, requiere token)**
 | type | Datos |
 |---|---|
-| `host_hello` | `token` |
+| `host_hello` | `token`, `takeover` (D-026) |
+| `host_take_player` | — → esta pestaña pasa a reproducir (D-026) |
 | `player_ended` | `song_id` → avanza a la siguiente |
 | `player_error` | `song_id, code` → la salta y la anuncia en el feed |
 | `player_progress` | `song_id, position, duration, paused` |
 | `host_play` / `host_pause` / `host_skip` | — |
 | `host_remove_song` | `song_id` (de cualquier usuario) |
-| `host_kick_user` / `host_clear_user` | `client_id` |
+| `host_kick_user` / `host_clear_user` | `user_id` (id público, D-017) |
 | `host_clear_queue` | — |
 | `host_set_per_turn` | `n` (1 o 2) |
 
@@ -114,7 +116,7 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 | `welcome` | `client_id`, nick aceptado |
 | `nick_taken` | `suggestion` |
 | `error` | `code, message` (límite alcanzado, canción repetida, etc.) |
-| `player_command` | Solo para el host: `load` / `play` / `pause` |
+| `player_command` | Solo para la pestaña del host que reproduce: `load` (con `start` y `paused`) / `play` / `pause` / `stop`; `standby` a la que deja de reproducir (D-026) |
 | `kicked` | Se le avisa al usuario expulsado |
 
 ---
@@ -183,16 +185,34 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 - `Iniciar Rocola.cmd` lanzado desde otra carpeta: instala la primera vez, la segunda arranca directo; el servidor responde.
 
 ## Fase D — Página del host
-- [ ] `/host?token=...` protegida por token.
-- [ ] Reproductor de YouTube grande (IFrame API).
-- [ ] Botón "Iniciar reproducción" la primera vez (el navegador bloquea el autoplay hasta que haya un clic).
-- [ ] Al terminar una canción (evento ENDED) → `player_ended` → el servidor responde con la siguiente.
-- [ ] Errores 101/150 (no se puede embeber) y 2/5/100 (falla) → se salta sola y se avisa en el feed.
-- [ ] Cola vacía → mensaje "Esperando canciones…" y la reproducción se reanuda sola cuando alguien agrega una.
-- [ ] Progreso enviado cada ~2 s.
-- [ ] Tarjeta "Comparte este link": URL, botón Copiar y QR.
-- [ ] Controles: play/pausa, saltar, eliminar cualquier canción, expulsar o limpiar a un usuario, vaciar la cola, canciones por turno (1/2).
-- [ ] El host también puede agregar canciones como un usuario más (con su propio nick).
+- [x] `/host?token=...` protegida por token.
+- [x] Reproductor de YouTube grande (IFrame API).
+- [x] Botón "Iniciar reproducción" la primera vez (el navegador bloquea el autoplay hasta que haya un clic).
+- [x] Al terminar una canción (evento ENDED) → `player_ended` → el servidor responde con la siguiente.
+- [x] Errores 101/150 (no se puede embeber) y 2/5/100 (falla) → se salta sola y se avisa en el feed.
+- [x] Cola vacía → mensaje "Esperando canciones…" y la reproducción se reanuda sola cuando alguien agrega una.
+- [x] Progreso enviado cada ~2 s.
+- [x] Tarjeta "Comparte este link": URL, botón Copiar (funciona también por `http://IP`) y QR, que se puede ampliar.
+- [x] Controles: play/pausa (también con la barra espaciadora), saltar, eliminar cualquier canción, expulsar o limpiar a un usuario, vaciar la cola, canciones por turno (1/2). Las acciones destructivas piden confirmación.
+- [x] El host también puede agregar canciones como un usuario más (con su propio nick).
+- [x] Extras:
+  - Un solo reproductor entre varias pestañas del host, con "Reproducir aquí" (D-026).
+  - El host se abre por `localhost` para que suenen los videos oficiales (D-028).
+  - La página del host reutiliza `app.js` (D-027).
+
+**Comprobado (2026-11-27)** con `scripts/host_check.py` (Chrome real, YouTube real) y 84 tests de pytest:
+- El host entra por `127.0.0.1` y se redirige a `localhost`. Ve "Iniciar reproducción" → clic → "Esperando canciones…".
+- Ana (celular) agrega 4 canciones y Beto (escritorio) 3. La primera arranca sola en el host y Ana ve avanzar la barra.
+- Pausa y play desde el host (Ana ve "En pausa"), barra espaciadora, saltar, fin natural de la canción (pasa sola a la siguiente) y error 150 (se salta y se avisa).
+- 1 ↔ 2 canciones por turno.
+- El host pide canciones como "Jefe".
+- Quitar una canción ajena; expulsar con confirmación (cancelar no hace nada; Beto ve el aviso); vaciar la lista de Ana; vaciar la cola.
+- Copiar el link (por `localhost` y por `http://IP`) y QR ampliado.
+- Una segunda pestaña del host toma el reproductor y la primera queda en espera; "Reproducir aquí" lo recupera.
+- Abierto por IP, aparece el aviso de `localhost`.
+- Sin errores de consola. Capturas en escritorio y celular revisadas a mano.
+- Regresión de la página de usuario (`scripts/ui_check.py`): OK.
+- **Hallazgo:** por IP, YouTube rechazaba "Bohemian Rhapsody (Official Video Remastered)", "Get Lucky (Official Audio)" y otros; por `localhost` suenan (D-028).
 
 **Cómo probar:** abrir el link del host en la PC del parlante, agregar canciones desde el celular, dejar que termine una y comprobar que pasa a la siguiente; probar un video que no se pueda embeber.
 

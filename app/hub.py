@@ -35,6 +35,7 @@ PLAYER_ERRORS = {
     100: "el video no existe o es privado",
     101: "el autor no permite reproducirlo fuera de YouTube",
     150: "el autor no permite reproducirlo fuera de YouTube",
+    153: "YouTube rechazó el reproductor (falta el referer)",
 }
 
 
@@ -55,6 +56,10 @@ class ClientError(Exception):
 def public_id(client_id: str) -> str:
     """Id que se puede mostrar a todos. El client_id real queda privado (D-017)."""
     return hashlib.sha256(client_id.encode()).hexdigest()[:12]
+
+
+def _canciones(n: int) -> str:
+    return f"{n} canción" if n == 1 else f"{n} canciones"
 
 
 def clean_nick(raw: Any) -> str | None:
@@ -106,7 +111,11 @@ class Hub:
             "host_clear_user": self.on_host_clear_user,
             "host_clear_queue": self.on_host_clear_queue,
             "host_set_per_turn": self.on_host_set_per_turn,
+            "host_take_player": self.on_host_take_player,
         }
+        # Conexión de host que reproduce el audio. Puede haber varias pestañas de host
+        # abiertas, pero solo una suena; las demás quedan "en espera" (D-026).
+        self.player: Connection | None = None
 
     # ================================================================== conexiones
 
@@ -119,6 +128,8 @@ class Hub:
 
     async def disconnect(self, conn: Connection) -> None:
         self.connections.discard(conn)
+        if conn is self.player:
+            self.player = None
         if conn.client_id or conn.is_host:
             await self.broadcast_state()  # cambia la lista de conectados
 
@@ -147,8 +158,9 @@ class Hub:
     async def broadcast_state(self) -> None:
         await self.broadcast(self.state_message())
 
-    async def send_to_hosts(self, msg: dict[str, Any]) -> None:
-        await asyncio.gather(*(c.send(msg) for c in list(self.connections) if c.is_host))
+    async def send_to_player(self, msg: dict[str, Any]) -> None:
+        if self.player is not None:
+            await self.player.send(msg)
 
     async def commit(self) -> None:
         """Guarda y avisa a todos. Se llama después de cada cambio."""
@@ -208,7 +220,7 @@ class Hub:
                 "max_duration": self.settings.max_duration_sec,
                 "repeat_window_min": self.settings.repeat_window_min,
             },
-            "host_online": any(c.is_host for c in self.connections),
+            "host_online": self.player is not None,
         }
 
     # ================================================================== búsqueda (HTTP)
@@ -342,16 +354,35 @@ class Hub:
             raise ClientError("bad_token", "Token de host inválido.")
         conn.is_host = True
         await conn.send({"type": "host_welcome"})
+        # Una pestaña recién abierta toma el reproductor; una que solo se reconecta
+        # (takeover=false) lo toma únicamente si nadie lo tiene (D-026).
+        if self.player is None or msg.get("takeover", True) is not False:
+            await self._set_player(conn)
+        else:
+            await conn.send({"type": "player_command", "action": "standby"})
+        await self.broadcast_state()
+
+    async def on_host_take_player(self, conn: Connection, msg: dict[str, Any]) -> None:
+        await self._set_player(conn)
+        await self.broadcast_state()
+
+    async def _set_player(self, conn: Connection) -> None:
+        old, self.player = self.player, conn
+        if old is not None and old is not conn:
+            await old.send({"type": "player_command", "action": "standby"})
+        # siempre se le dice qué hacer: si no hay nada sonando, "stop" la saca de la espera
         np = self.state.now_playing
         if np is not None:
             await conn.send(self._load_command(np, start=np.current_position()))
-        await self.broadcast_state()
+        else:
+            await conn.send({"type": "player_command", "action": "stop"})
 
     # ================================================================== reproducción
 
     def _load_command(self, np: NowPlaying, start: float = 0.0) -> dict[str, Any]:
         return {"type": "player_command", "action": "load", "song_id": np.song.song_id,
-                "video_id": np.song.video_id, "start": round(start, 1)}
+                "video_id": np.song.video_id, "title": np.song.title,
+                "thumbnail": np.song.thumbnail, "start": round(start, 1), "paused": np.paused}
 
     async def advance(self) -> None:
         """Pasa a la siguiente canción de la cola (o a "esperando canciones")."""
@@ -360,7 +391,7 @@ class Hub:
         song = ql.next_song(st.queue)
         if song is None:
             st.now_playing = None
-            await self.send_to_hosts({"type": "player_command", "action": "stop"})
+            await self.send_to_player({"type": "player_command", "action": "stop"})
             return
         now = time.time()
         nick = self.nick_of(song.owner_id)
@@ -368,20 +399,20 @@ class Hub:
                                     duration=float(song.duration), updated_at=now)
         st.add_history(song, now)
         self.event(f"Sonando «{song.title}», pedida por {nick}", "play")
-        await self.send_to_hosts(self._load_command(st.now_playing))
+        await self.send_to_player(self._load_command(st.now_playing))
 
     def _is_current(self, song_id: Any) -> bool:
         np = self.state.now_playing
         return np is not None and song_id == np.song.song_id
 
     async def on_player_ended(self, conn: Connection, msg: dict[str, Any]) -> None:
-        if not self._is_current(msg.get("song_id")):
+        if conn is not self.player or not self._is_current(msg.get("song_id")):
             return  # aviso repetido o de una canción vieja: se ignora
         await self.advance()
         await self.commit()
 
     async def on_player_error(self, conn: Connection, msg: dict[str, Any]) -> None:
-        if not self._is_current(msg.get("song_id")):
+        if conn is not self.player or not self._is_current(msg.get("song_id")):
             return
         np = self.state.now_playing
         assert np is not None
@@ -392,7 +423,7 @@ class Hub:
         await self.commit()
 
     async def on_player_progress(self, conn: Connection, msg: dict[str, Any]) -> None:
-        if not self._is_current(msg.get("song_id")):
+        if conn is not self.player or not self._is_current(msg.get("song_id")):
             return
         np = self.state.now_playing
         assert np is not None
@@ -415,7 +446,7 @@ class Hub:
             return
         self.state.now_playing.paused = False
         self.state.now_playing.updated_at = time.time()
-        await self.send_to_hosts({"type": "player_command", "action": "play"})
+        await self.send_to_player({"type": "player_command", "action": "play"})
         await self.broadcast_state()
 
     async def on_host_pause(self, conn: Connection, msg: dict[str, Any]) -> None:
@@ -424,7 +455,7 @@ class Hub:
             return
         np.position = np.current_position()
         np.paused = True
-        await self.send_to_hosts({"type": "player_command", "action": "pause"})
+        await self.send_to_player({"type": "player_command", "action": "pause"})
         await self.broadcast_state()
 
     async def on_host_skip(self, conn: Connection, msg: dict[str, Any]) -> None:
@@ -461,12 +492,12 @@ class Hub:
     async def on_host_clear_user(self, conn: Connection, msg: dict[str, Any]) -> None:
         cid = self._client_by_public_id(msg.get("user_id"))
         removed = ql.clear_user_songs(self.state.queue, cid)
-        self.event(f"El host vació la lista de {self.nick_of(cid)} ({len(removed)} canciones)", "remove")
+        self.event(f"El host vació la lista de {self.nick_of(cid)} ({_canciones(len(removed))})", "remove")
         await self.commit()
 
     async def on_host_clear_queue(self, conn: Connection, msg: dict[str, Any]) -> None:
         total = ql.clear_all_songs(self.state.queue)
-        self.event(f"El host vació la cola ({total} canciones)", "remove")
+        self.event(f"El host vació la cola ({_canciones(total)})", "remove")
         await self.commit()
 
     async def on_host_set_per_turn(self, conn: Connection, msg: dict[str, Any]) -> None:

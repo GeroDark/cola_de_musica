@@ -163,6 +163,38 @@ Para cambiar una decisión, no se borra: se marca como reemplazada y se agrega u
   - `.gitattributes` fuerza CRLF en los `.cmd` (D-022). El resto se guarda con LF.
 - **Motivo:** tener historial y respaldo. Es un proyecto de una sola persona, así que alcanza con trabajar directo en `main`, sin ramas ni pull requests.
 
+## D-026 — Un solo reproductor activo entre las pestañas del host
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada
+- **Problema:** si hay dos pestañas del host abiertas, las dos reproducirían la música y se escucharía doble. Pasa fácil: al reiniciar el servidor, la pestaña vieja se reconecta sola y `Iniciar Rocola.cmd` abre otra nueva.
+- **Decisión:** el servidor recuerda qué conexión de host es el reproductor (`hub.player`), y los comandos `load`/`play`/`pause`/`stop` van solo a esa conexión.
+  - `host_hello` lleva `takeover`. La primera conexión de una pestaña recién abierta manda `true` y toma el reproductor. Las reconexiones automáticas mandan `false` y solo lo toman si nadie lo tiene.
+  - La pestaña que pierde el reproductor recibe `standby`: frena el video y muestra "La música suena en otra pestaña" con el botón **Reproducir aquí** (`host_take_player`). Sus controles siguen funcionando.
+  - Los avisos `player_ended`, `player_error` y `player_progress` solo cuentan si vienen de la pestaña que reproduce.
+  - Al tomar el reproductor, siempre se recibe `load` (con la posición y `paused`) o `stop` si no suena nada.
+  - `host_online` en el estado indica si hay un reproductor conectado.
+
+## D-027 — La página del host reutiliza `app.js`
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada
+- **Decisión:** `host.html` tiene los mismos paneles que la página de usuario (buscar, mi lista, cola, personas), así que `app.js` los dibuja también ahí. Con `body[data-role="host"]` agrega los botones del host: quitar cualquier canción, vaciar la lista de alguien y expulsar. `host.js` se encarga del reproductor, los controles, la tarjeta "Comparte este link" y las confirmaciones. Se comunica con `app.js` por los eventos `rocola:open` / `rocola:message` y por `window.Rocola`. `app.js` se conecta en `DOMContentLoaded`, cuando `host.js` ya está escuchando.
+- **Detalles:**
+  - El host elige un nick recién cuando quiere pedir canciones (botón "Pedir canciones"). Sin nick no se registra como usuario.
+  - **Autoplay:** al abrir la página se muestra "Iniciar reproducción". Cualquier clic o tecla en la página habilita el audio. Si después un video no arranca en 6 s, el botón vuelve a aparecer.
+  - El progreso se manda cada 2 s y también al pausar o reanudar.
+  - Si llega un `load` de la canción que ya está cargada (por ejemplo, tras una reconexión), no se reinicia.
+  - **Copiar:** usa `navigator.clipboard` en contexto seguro y, si no, el método viejo (`execCommand("copy")`).
+  - Barra espaciadora = play/pausa.
+  - Expulsar, vaciar la lista de alguien y vaciar la cola piden confirmación. Quitar una canción, no.
+
+## D-028 — El host se abre por `localhost`, no por IP
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada
+- **Problema (encontrado al probar):** YouTube rechaza con error 150 ("el autor no permite reproducirlo fuera de YouTube") muchos videos oficiales de sellos cuando la página que los embebe está en una IP, sea `127.0.0.1` o `192.168.x.x`. Con un nombre (`localhost`, `rocola`, un dominio), los mismos videos suenan. Se comprobó con Chrome con y sin ventana: no depende de la prueba automatizada ni del user-agent. `playable_in_embed` de yt-dlp no lo detecta: da `True` igual.
+- **Decisión:**
+  - El link del host que muestran la terminal y `--abrir` es `http://localhost:PUERTO/host?token=...`.
+  - Si se entra por `127.0.0.1`, la página se redirige sola a `localhost`.
+  - Si se entra por otra IP (desde otra PC), se muestra un aviso con el link a `localhost`.
+  - Los usuarios siguen entrando por la IP de la red: su página no embebe videos.
+- **Si igual falla un video:** el reproductor lo salta solo y lo avisa en la actividad.
+
 ---
 
 ## Preguntas abiertas
