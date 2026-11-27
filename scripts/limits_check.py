@@ -8,6 +8,7 @@ Servidor aparte con datos limpios (cmd):
 """
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,7 +16,8 @@ BASE = sys.argv[1]
 TOKEN = sys.argv[2]
 OUT = Path(sys.argv[3])
 OUT.mkdir(parents=True, exist_ok=True)
-LOCAL = BASE.replace("127.0.0.1", "localhost")
+# el host siempre por localhost, aunque los usuarios entren por la IP de la red (D-028)
+LOCAL = f"http://localhost:{urlparse(BASE).port}"
 errors: list[str] = []
 
 
@@ -156,7 +158,7 @@ with sync_playwright() as p:
     # el host ve los votos junto a sus controles
     host_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     host = host_ctx.new_page(); watch(host, "host")
-    host.goto(f"{BASE}/host?token={TOKEN}")
+    host.goto(f"{LOCAL}/host?token={TOKEN}")
     expect(host.locator("#votePill")).to_contain_text("1 de 2", timeout=10000)
     host.wait_for_function("window.RocolaHost && window.RocolaHost.mode !== 'loading'", timeout=30000)
     shot(host, "05_host_votos")

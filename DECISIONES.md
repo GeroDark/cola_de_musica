@@ -220,6 +220,21 @@ Para cambiar una decisión, no se borra: se marca como reemplazada y se agrega u
   - El estado público incluye `skip: {votes, needed, voters}`, con ids públicos (D-017).
   - En la página del host no hay botón de votar (tiene "Saltar"). Se muestra la cuenta "N de M para saltar".
 
+## D-031 — Firewall: un `.cmd` aparte y un aviso, nunca un cambio automático
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada
+- **Problema:** con el firewall de Windows activo y sin regla, los celulares no pueden entrar. Desde la misma PC todo funciona, así que el problema pasa desapercibido hasta el primer celular.
+- **Decisión:**
+  - `Permitir en el firewall.cmd` crea la regla "Rocola <puerto>" con un doble clic:
+    - entrada TCP;
+    - solo perfil **Privado**;
+    - el puerto sale de `PORT=` en `.env`, o 8000;
+    - pide permiso de administrador (UAC);
+    - si la regla ya existía, la reemplaza.
+  - `Iniciar Rocola.cmd` consulta si la regla existe (`netsh ... show rule`, que no requiere admin) y, si falta, solo **avisa**.
+  - El README trae además el comando de PowerShell a mano y cómo poner la red como "Privada".
+- **Motivo:** cambiar el firewall es una decisión de la persona y necesita admin. El lanzador no debería pedir permisos cada vez que arranca. La regla solo para redes privadas evita exponer la rocola en un WiFi público.
+- **Detalle técnico:** los `.cmd` no usan bloques `if (...)` con texto libre adentro. Un `)` dentro de un `echo` cierra el bloque y rompe el script ("No se esperaba . en este momento"). Se usan `goto` y etiquetas.
+
 ---
 
 ## Preguntas abiertas

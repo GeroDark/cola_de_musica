@@ -18,8 +18,8 @@ App web que corre en la PC del host (la que está conectada al parlante). Cualqu
 | B | Backend FastAPI + WebSocket + persistencia | ✅ Hecha (81 tests en total + prueba de punta a punta) |
 | C | Página de usuario (**estética**, D-016) + lanzador `Iniciar Rocola.cmd` | ✅ Hecha (prueba en navegador real) |
 | D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ✅ Hecha (84 tests + prueba en navegador real) |
-| E | Límites y votación para saltar | ✅ Hecha (98 tests + prueba en navegador real) — esperando OK |
-| F | README, firewall y pulido final | ⬜ Pendiente |
+| E | Límites y votación para saltar | ✅ Hecha (98 tests + prueba en navegador real) |
+| F | README, firewall y pulido final | ✅ Hecha — esperando OK (falta probar con celulares de verdad) |
 
 Regla de trabajo: **al terminar cada fase, Claude corre las comprobaciones (tests, servidor, prueba de punta a punta), informa los resultados y espera el OK antes de seguir.** Después hace commit y push a GitHub (D-025). Para probar varios usuarios: ventanas de incógnito o el celular.
 
@@ -41,12 +41,13 @@ Automatizador musica/          ← raíz del proyecto (ver D-001)
   PLAN_MAESTRO.md
   DECISIONES.md
   Iniciar Rocola.cmd    ← doble clic: prepara el entorno, arranca, muestra links + QR y abre el host (D-022)
+  Permitir en el firewall.cmd ← doble clic una vez: crea la regla del firewall, pide admin (D-031)
   run.py                ← detecta la IP local, imprime los links y el QR, arranca uvicorn en 0.0.0.0:8000
   requirements.txt
   requirements-dev.txt  ← + playwright (solo para scripts/ui_check.py y host_check.py)
   pyproject.toml        ← configuración de pytest
   .env.example
-  README.md
+  README.md             ← instalación, uso, configuración y problemas comunes
   app/
     __init__.py
     config.py           ← límites y ajustes (valores por defecto + .env)
@@ -249,8 +250,28 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 **Cómo probar:** intentar agregar una sexta canción, una de más de 10 minutos y una repetida; votar desde 2 de 3 ventanas.
 
 ## Fase F — README y cierre
-- [ ] README: instalación, uso, configuración `.env`, problemas comunes.
-- [ ] Comando de PowerShell para el firewall:
+- [x] README: instalación, uso, configuración `.env`, problemas comunes.
+- [x] Comando de PowerShell para el firewall:
   `New-NetFirewallRule -DisplayName "Rocola 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private`
-- [ ] Nota: la red WiFi tiene que estar como perfil "Privada" en Windows.
-- [ ] Revisión final de punta a punta con varios dispositivos.
+- [x] Nota: la red WiFi tiene que estar como perfil "Privada" en Windows.
+- [x] Extras:
+  - `Permitir en el firewall.cmd` crea la regla con doble clic. Pide permiso de administrador y toma el puerto de `.env`.
+  - `Iniciar Rocola.cmd` avisa si falta la regla, sin cambiar nada (D-031).
+- [ ] Revisión final de punta a punta con varios dispositivos. Se hizo todo lo que se puede desde esta PC (abajo). **Falta la prueba con celulares de verdad**, que necesita la regla del firewall.
+
+**Comprobado (2026-11-27):**
+- `pytest`: 98 tests en verde, 3 corridas seguidas.
+- Las tres pruebas de navegador en verde y sin errores de consola. Los usuarios entraron por la IP de la red (`http://192.168.0.157:8765`), como lo harían los celulares, y el host por `localhost`:
+  - `ui_check.py`;
+  - `limits_check.py`;
+  - `host_check.py`.
+- `Iniciar Rocola.cmd` real:
+  - muestra el aviso del firewall porque la regla no existe;
+  - muestra el link para compartir por IP y el del host por `localhost`;
+  - `/` responde 200 por `localhost` y por la IP de la red.
+- `Permitir en el firewall.cmd`:
+  - se probaron sus tres caminos (sin admin, admin con éxito y admin con error) con la elevación y la regla simuladas;
+  - los comandos de PowerShell se validaron con el analizador sintáctico.
+  - No se ejecutó de verdad porque cambia el firewall y pide admin: lo corre el usuario.
+- Estado de esta PC: la red Ethernet está como **Privada**, el firewall está activo y **todavía no existe la regla**. Las pruebas de arriba corren en la misma PC, así que no pasan por el firewall de entrada.
+- **Hallazgo al revisar:** una prueba abría el host por IP y YouTube saltaba la canción antes de que terminara la votación (otra vez D-028). Se corrigió la prueba para que el host siempre use `localhost`.

@@ -54,6 +54,16 @@ rem Si no hay internet, falla rapido y se sigue con la version instalada.
 "%PY%" -m pip install --disable-pip-version-check -q -U yt-dlp --retries 0 --timeout 5 >nul 2>nul
 
 :run
+rem Si falta la regla del firewall, los celulares no pueden entrar: se avisa (no se cambia nada).
+set "PORT=8000"
+for /f "tokens=1,* delims==" %%a in ('findstr /b /i "PORT=" .env 2^>nul') do if not "%%b"=="" set "PORT=%%b"
+netsh advfirewall firewall show rule name="Rocola %PORT%" >nul 2>nul
+if not errorlevel 1 goto :start
+echo.
+echo   [AVISO] El firewall de Windows todavia no deja entrar a los celulares.
+echo   Haz doble clic una vez en "Permitir en el firewall.cmd" - pide permiso de administrador.
+
+:start
 "%PY%" run.py --abrir
 
 echo.
