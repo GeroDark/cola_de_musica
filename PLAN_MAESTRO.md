@@ -17,8 +17,8 @@ App web que corre en la PC del host (la que está conectada al parlante). Cualqu
 | A | `queue_logic.py` + tests | ✅ Hecha (33 tests) |
 | B | Backend FastAPI + WebSocket + persistencia | ✅ Hecha (81 tests en total + prueba de punta a punta) |
 | C | Página de usuario (**estética**, D-016) + lanzador `Iniciar Rocola.cmd` | ✅ Hecha (prueba en navegador real) |
-| D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ✅ Hecha (84 tests + prueba en navegador real) — esperando OK |
-| E | Límites y votación para saltar | ⬜ Pendiente |
+| D | Página del host (reproductor + tarjeta del link, **estética**, D-016) | ✅ Hecha (84 tests + prueba en navegador real) |
+| E | Límites y votación para saltar | ✅ Hecha (98 tests + prueba en navegador real) — esperando OK |
 | F | README, firewall y pulido final | ⬜ Pendiente |
 
 Regla de trabajo: **al terminar cada fase, Claude corre las comprobaciones (tests, servidor, prueba de punta a punta), informa los resultados y espera el OK antes de seguir.** Después hace commit y push a GitHub (D-025). Para probar varios usuarios: ventanas de incógnito o el celular.
@@ -68,6 +68,7 @@ Automatizador musica/          ← raíz del proyecto (ver D-001)
   scripts/
     ui_check.py         ← prueba en navegador real (Chrome) con capturas, celular + escritorio (D-023)
     host_check.py       ← lo mismo para la página del host: reproductor, controles, pestañas (Fase D)
+    limits_check.py     ← límites y votación para saltar (Fase E)
 ```
 
 ## Endpoints
@@ -92,7 +93,7 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 | `add_song` | `video_id` | Agregar a mi lista (el servidor valida los límites) |
 | `remove_song` | `song_id` | Quitar una canción propia |
 | `reorder` | `song_ids[]` | Nuevo orden de mi lista |
-| `vote_skip` | — | Votar para saltar la canción actual |
+| `vote_skip` | `song_id`, `vote` (true/false) | Votar para saltar la canción actual, o quitar el voto (D-030) |
 
 **Cliente → servidor (solo host, requiere token)**
 | type | Datos |
@@ -217,12 +218,33 @@ Un solo canal para todo lo que pasa en tiempo real (ver D-004). Los mensajes son
 **Cómo probar:** abrir el link del host en la PC del parlante, agregar canciones desde el celular, dejar que termine una y comprobar que pasa a la siguiente; probar un video que no se pueda embeber.
 
 ## Fase E — Límites y votación
-- [ ] Máximo 5 canciones pendientes por usuario.
-- [ ] Duración máxima de 10 minutos (los videos en vivo o sin duración se rechazan).
-- [ ] Sin repetidos: rechazar si ya está en la cola o sonó en los últimos 30 minutos.
-- [ ] Votar para saltar: si vota **más** del 50% de los conectados, se salta. Los votos se borran al cambiar de canción.
-- [ ] Mensajes de error claros en la interfaz.
-- [ ] Tests de los límites.
+- [x] Máximo 5 canciones pendientes por usuario.
+- [x] Duración máxima de 10 minutos (los videos en vivo o sin duración se rechazan).
+- [x] Sin repetidos: rechazar si ya está en la cola o sonó en los últimos 30 minutos.
+- [x] Votar para saltar: si vota **más** del 50% de los conectados, se salta. Los votos se borran al cambiar de canción.
+- [x] Mensajes de error claros en la interfaz.
+- [x] Tests de los límites.
+- [x] Extras:
+  - En la búsqueda se marcan antes de intentar: "Muy larga", "En vivo", "Sonó hace poco", "ya en la cola" y lista llena.
+  - Se puede quitar el voto.
+  - El host ve "N de M para saltar" junto a sus controles.
+  - Un video que falló al reproducirse no cuenta como "sonó hace poco" (D-029, D-030).
+
+**Comprobado (2026-11-27):**
+- `pytest`: 98 tests en verde, en 3 corridas seguidas. Los 14 nuevos cubren:
+  - el límite de pendientes y que se libera lugar al quitar una;
+  - más de 10 min, exactamente 10 min, en vivo y sin duración;
+  - límites configurables;
+  - repetidas, tanto la que suena como una en la cola de otro o en la tuya;
+  - lo que sonó hace poco, con la ventana en 0 y con un video que falló;
+  - votación con 2 de 3, con 1 de 2, quitando el voto, con el voto de una canción vieja, con la pestaña del host (que no cuenta), sin nick o sin nada sonando, y que la votación alcance al expulsar a alguien.
+- `scripts/limits_check.py` (Chrome real, YouTube real, 3 personas + el host):
+  - Lista llena: los botones se desactivan y, si se fuerza el pedido, el servidor responde "Ya tienes 5 canciones esperando…".
+  - Repetidas: aparecen marcadas como ya en la cola y forzarlas da un aviso claro.
+  - "Muy larga": se marca, y forzarla da "Dura 1 h 51 min y el máximo es 10 min".
+  - Votos: 1/2 visible para todos y para el host. Quitar y volver a votar funciona. Con 2 de 3 se salta y la actividad dice "por votación (2 de 3)".
+  - Después de saltar, la búsqueda marca la canción como "Sonó hace poco" y forzarla da un aviso claro.
+- Regresión: `ui_check.py` y `host_check.py` OK. Sin errores de consola. Capturas revisadas a mano en celular y escritorio.
 
 **Cómo probar:** intentar agregar una sexta canción, una de más de 10 minutos y una repetida; votar desde 2 de 3 ventanas.
 

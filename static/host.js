@@ -298,6 +298,13 @@
     play.setAttribute("aria-label", paused ? "Reproducir" : "Pausar");
     play.title = paused ? "Reproducir (barra espaciadora)" : "Pausar (barra espaciadora)";
     $("#skipBtn").disabled = !np;
+    const votes = np ? st.skip.votes : 0;
+    const pill = $("#votePill");
+    pill.hidden = !votes;
+    if (votes) {
+      pill.textContent = `🗳️ ${votes} de ${st.skip.needed} para saltar`;
+      pill.title = "Votos de la gente para saltar esta canción";
+    }
     $("#clearQueueBtn").disabled = !st.queue.length;
     for (const b of document.querySelectorAll("[data-per-turn]")) {
       const on = Number(b.dataset.perTurn) === st.settings.per_turn;

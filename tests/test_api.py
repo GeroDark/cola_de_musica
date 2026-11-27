@@ -23,6 +23,10 @@ class FakeYouTube:
                                      channel="Canal", thumbnail="")
             for i in range(10)
         }
+        self.videos["largo000001"] = VideoInfo("largo000001", "Concierto entero", 601, "Canal", "")
+        self.videos["justo000001"] = VideoInfo("justo000001", "Justo 10 min", 600, "Canal", "")
+        self.videos["envivo00001"] = VideoInfo("envivo00001", "Radio 24/7", None, "Canal", "", is_live=True)
+        self.videos["sindur00001"] = VideoInfo("sindur00001", "Sin duración", None, "Canal", "")
 
     async def search(self, query: str) -> list[VideoInfo]:
         return list(self.videos.values())[:8]
@@ -36,8 +40,8 @@ class FakeYouTube:
 VID = [f"vid{i:08d}" for i in range(10)]
 
 
-def make_client(data_file: Path) -> TestClient:
-    settings = Settings(data_file=data_file, host_token=TOKEN, public_host="192.168.1.50")
+def make_client(data_file: Path, **overrides) -> TestClient:
+    settings = Settings(data_file=data_file, host_token=TOKEN, public_host="192.168.1.50", **overrides)
     return TestClient(create_app(settings, yt=FakeYouTube()))
 
 
@@ -461,3 +465,195 @@ def test_state_json_corrupto_no_impide_arrancar(tmp_path: Path):
     client = make_client(data_file)
     assert client.get("/").status_code == 200
     assert list(tmp_path.glob("state.corrupto-*.json"))
+
+
+# ------------------------------------------------------------------ límites (Fase E)
+
+def add_error(ws, video: str) -> dict:
+    ws.send_json({"type": "add_song", "video_id": video})
+    return recv_until(ws, "error")
+
+
+def test_maximo_de_canciones_pendientes(client: TestClient):
+    with client.websocket_connect("/ws") as ws:
+        join(ws, "cliente-ana-0001", "Ana")
+        state = add_songs(ws, VID[:6])  # la primera suena: quedan 5 esperando
+        assert len(state["queue"]) == 5
+        err = add_error(ws, VID[6])
+        assert err["code"] == "limit_pending" and "5 canciones" in err["message"]
+        ws.send_json({"type": "remove_song", "song_id": state["queue"][0]["song_id"]})
+        wait_state(ws, lambda st: len(st["queue"]) == 4)
+        add_songs(ws, [VID[6]])  # con lugar libre, entra
+
+
+def test_duracion_maxima_directos_y_sin_duracion(client: TestClient):
+    with client.websocket_connect("/ws") as ws:
+        join(ws, "cliente-ana-0001", "Ana")
+        err = add_error(ws, "largo000001")
+        assert err["code"] == "too_long" and "10:01" in err["message"]
+        assert add_error(ws, "envivo00001")["code"] == "live"
+        assert add_error(ws, "sindur00001")["code"] == "no_duration"
+        add_songs(ws, ["justo000001"])  # exactamente 10 min: se acepta
+
+
+def test_limites_configurables(data_file: Path):
+    client = make_client(data_file, max_pending_per_user=1, max_duration_sec=900)
+    with client.websocket_connect("/ws") as ws:
+        join(ws, "cliente-ana-0001", "Ana")
+        add_songs(ws, ["largo000001", VID[0]])  # 601 s < 15 min; 1 sonando + 1 esperando
+        assert add_error(ws, VID[1])["code"] == "limit_pending"
+
+
+def test_sin_repetidos_en_la_cola(client: TestClient):
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as beto:
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        add_songs(ana, VID[:2])
+        err = add_error(beto, VID[0])
+        assert err["code"] == "duplicate" and "sonando ahora" in err["message"]
+        err = add_error(beto, VID[1])
+        assert err["code"] == "duplicate" and "la pidió Ana" in err["message"]
+        assert add_error(ana, VID[1])["message"] == "Esa canción ya está en tu lista."
+
+
+def test_no_se_repite_lo_que_sono_hace_poco(client: TestClient):
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        add_songs(ana, VID[:1])
+        cmd = recv_until(host, "player_command")
+        host.send_json({"type": "player_ended", "song_id": cmd["song_id"]})
+        wait_state(host, lambda st: st["now_playing"] is None)
+        state = wait_state(ana, lambda st: st["now_playing"] is None)
+        assert [r["video_id"] for r in state["recent"]] == [VID[0]]
+        err = add_error(ana, VID[0])
+        assert err["code"] == "recent" and "30 min" in err["message"]
+
+
+def test_ventana_de_repetidos_en_cero_permite_repetir(data_file: Path):
+    client = make_client(data_file, repeat_window_min=0)
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        add_songs(ana, VID[:1])
+        cmd = recv_until(host, "player_command")
+        host.send_json({"type": "player_ended", "song_id": cmd["song_id"]})
+        wait_state(host, lambda st: st["now_playing"] is None)
+        wait_state(ana, lambda st: st["now_playing"] is None)
+        add_songs(ana, VID[:1])
+
+
+def test_un_video_que_fallo_se_puede_volver_a_pedir(client: TestClient):
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        add_songs(ana, VID[:1])
+        cmd = recv_until(host, "player_command")
+        host.send_json({"type": "player_error", "song_id": cmd["song_id"], "code": 150})
+        wait_state(host, lambda st: st["now_playing"] is None)
+        state = wait_state(ana, lambda st: st["now_playing"] is None)
+        assert state["recent"] == []
+        add_songs(ana, VID[:1])
+
+
+# ------------------------------------------------------------------ votación para saltar (Fase E, D-007)
+
+def test_votacion_salta_con_mas_de_la_mitad(client: TestClient):
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as beto, \
+            client.websocket_connect("/ws") as carla:
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        join(carla, "cliente-carla-01", "Carla")
+        state = add_songs(ana, VID[:2])
+        first = state["now_playing"]["song_id"]
+
+        ana.send_json({"type": "vote_skip", "song_id": first})
+        state = wait_state(ana, lambda st: st["skip"]["votes"] == 1)
+        assert state["skip"]["needed"] == 2  # 3 conectados: hacen falta más de 1,5
+        assert state["now_playing"]["song_id"] == first
+
+        beto.send_json({"type": "vote_skip", "song_id": first})
+        state = wait_state(beto, lambda st: st["now_playing"] and st["now_playing"]["song_id"] != first)
+        assert state["now_playing"]["video_id"] == VID[1]
+        assert state["skip"] == {"votes": 0, "needed": 2, "voters": []}  # se borran al cambiar
+        assert any("por votación (2 de 3)" in e["text"] for e in state["feed"])
+
+
+def test_con_dos_personas_hacen_falta_las_dos(client: TestClient):
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as beto:
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        state = add_songs(ana, VID[:2])
+        first = state["now_playing"]["song_id"]
+        ana.send_json({"type": "vote_skip"})
+        state = wait_state(ana, lambda st: st["skip"]["votes"] == 1)
+        assert state["now_playing"]["song_id"] == first  # 1 de 2 no es más de la mitad
+        beto.send_json({"type": "vote_skip"})
+        wait_state(beto, lambda st: st["now_playing"] and st["now_playing"]["song_id"] != first)
+
+
+def test_quitar_el_voto(client: TestClient):
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as beto:
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        add_songs(ana, VID[:2])
+        ana.send_json({"type": "vote_skip"})
+        state = wait_state(ana, lambda st: st["skip"]["votes"] == 1)
+        assert state["skip"]["voters"] == [public_id("cliente-ana-0001")]
+        ana.send_json({"type": "vote_skip", "vote": False})
+        wait_state(ana, lambda st: st["skip"]["votes"] == 0)
+
+
+def test_voto_de_una_cancion_vieja_no_cuenta(client: TestClient):
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as beto:
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        add_songs(ana, VID[:2])
+        ana.send_json({"type": "vote_skip", "song_id": "otra-cancion"})
+        ana.send_json({"type": "vote_skip"})
+        state = wait_state(ana, lambda st: st["skip"]["votes"] == 1)
+        assert state["skip"]["votes"] == 1  # el primero no sumó: si no, ya habría 1 antes
+
+
+def test_la_pestana_del_host_no_cuenta_para_votar(client: TestClient):
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        state = add_songs(ana, VID[:2])
+        assert state["skip"]["needed"] == 1  # solo Ana es una persona conectada
+        ana.send_json({"type": "vote_skip"})
+        wait_state(ana, lambda st: st["now_playing"] and st["now_playing"]["video_id"] == VID[1])
+
+
+def test_votar_sin_nada_sonando_o_sin_nick(client: TestClient):
+    with client.websocket_connect("/ws") as ws:
+        recv_until(ws, "state")
+        ws.send_json({"type": "vote_skip"})
+        assert recv_until(ws, "error")["code"] == "not_registered"
+        ws.send_json({"type": "hello", "client_id": "cliente-ana-0001", "nick": "Ana"})
+        recv_until(ws, "welcome")
+        ws.send_json({"type": "vote_skip"})
+        assert recv_until(ws, "error")["code"] == "nothing_playing"
+
+
+def test_si_alguien_es_expulsado_los_votos_pueden_alcanzar(client: TestClient):
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as ana, \
+            client.websocket_connect("/ws") as beto, client.websocket_connect("/ws") as carla, \
+            client.websocket_connect("/ws") as dani:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        join(beto, "cliente-beto-001", "Beto")
+        join(carla, "cliente-carla-01", "Carla")
+        state = join(dani, "cliente-dani-001", "Dani")
+        dani_id = next(u["id"] for u in state["users"] if u["nick"] == "Dani")
+        state = add_songs(ana, VID[:2])
+        first = state["now_playing"]["song_id"]
+        ana.send_json({"type": "vote_skip"})
+        wait_state(ana, lambda st: st["skip"]["votes"] == 1)
+        beto.send_json({"type": "vote_skip"})
+        state = wait_state(beto, lambda st: st["skip"]["votes"] == 2)
+        assert state["skip"]["needed"] == 3 and state["now_playing"]["song_id"] == first
+        # quedan 3 conectados: 2 votos ya son más de la mitad
+        host.send_json({"type": "host_kick_user", "user_id": dani_id})
+        state = wait_state(host, lambda st: st["now_playing"] and st["now_playing"]["song_id"] != first)
+        assert any("por votación (2 de 3)" in e["text"] for e in state["feed"])

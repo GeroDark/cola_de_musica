@@ -195,6 +195,31 @@ Para cambiar una decisión, no se borra: se marca como reemplazada y se agrega u
   - Los usuarios siguen entrando por la IP de la red: su página no embebe videos.
 - **Si igual falla un video:** el reproductor lo salta solo y lo avisa en la actividad.
 
+## D-029 — Cómo se aplican los límites al agregar
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada
+- **Decisión:** `validate_new_song` corre en el servidor después del último `await` (los metadatos de yt-dlp), así que dos pedidos simultáneos no pueden colarse a la vez (D-019). Se comprueba en este orden y cada caso da un error con su propio código:
+  1. Pendientes ≥ `MAX_PENDING_PER_USER` → `limit_pending`.
+  2. En vivo → `live`.
+  3. Sin duración conocida → `no_duration`.
+  4. Más de `MAX_DURATION_MIN` → `too_long`. Exactamente 10 min se acepta.
+  5. Si está sonando o ya está en la cola de cualquiera → `duplicate`. El mensaje dice quién la pidió.
+  6. Si sonó dentro de `REPEAT_WINDOW_MIN` → `recent`. El mensaje dice cuánto falta para poder pedirla.
+- **Detalles:**
+  - "Sonó" significa que empezó a sonar, aunque después se haya saltado. La excepción es un video que dio error en el reproductor: se borra del historial porque en realidad no sonó.
+  - El estado público incluye `recent` (lo que sonó dentro de la ventana) para que la búsqueda lo marque antes de intentar. El cliente marca lo que puede y el servidor tiene la última palabra.
+  - El historial se guarda 25 h, que alcanza para la ventana máxima configurable de 24 h.
+
+## D-030 — Votación para saltar
+- **Fecha:** 2026-11-27 · **Estado:** Aceptada (completa D-007)
+- **Decisión:**
+  - `vote_skip` lleva el `song_id` que ve el usuario. Si la canción ya cambió, el voto se ignora y no pasa a la siguiente.
+  - `vote: false` quita el voto.
+  - Solo cuentan los votos de usuarios conectados. Hacen falta `conectados // 2 + 1` (estrictamente más de la mitad): con 2 personas votan las dos, con 3 alcanzan 2.
+  - Los votos se borran al cambiar de canción y no se guardan en disco.
+  - La cuenta se revisa al votar y también cuando alguien se desconecta o es expulsado, porque con menos gente los votos que quedan pueden alcanzar.
+  - El estado público incluye `skip: {votes, needed, voters}`, con ids públicos (D-017).
+  - En la página del host no hay botón de votar (tiene "Saltar"). Se muestra la cuenta "N de M para saltar".
+
 ---
 
 ## Preguntas abiertas

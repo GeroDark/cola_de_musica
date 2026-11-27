@@ -23,7 +23,7 @@ from .queue_logic import QueueState, Song
 log = logging.getLogger("rocola.state")
 
 STATE_VERSION = 1
-HISTORY_KEEP_SEC = 6 * 60 * 60  # el historial solo se usa para la regla de repetidos
+HISTORY_KEEP_SEC = 25 * 60 * 60  # el historial solo se usa para la regla de repetidos (ventana máx. 24 h)
 
 
 @dataclass

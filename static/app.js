@@ -283,6 +283,15 @@
   const isQueued = (vid) =>
     !!state && (state.now_playing?.video_id === vid || state.queue.some((s) => s.video_id === vid));
 
+  /** Minutos que faltan para poder volver a pedir un video que sonó hace poco (0 si se puede). */
+  function recentWait(vid) {
+    if (!state?.recent) return 0;
+    const hit = state.recent.filter((h) => h.video_id === vid).map((h) => h.played_at);
+    if (!hit.length) return 0;
+    const left = state.settings.repeat_window_min * 60 - (Date.now() / 1000 - Math.max(...hit));
+    return left > 0 ? Math.max(1, Math.round(left / 60)) : 0;
+  }
+
   /** Segundos que faltan para que empiece la canción en la posición `index` de la cola. */
   function waitBefore(index) {
     const np = state.now_playing;
@@ -296,6 +305,7 @@
   function render() {
     renderMe();
     renderHero();
+    renderVote();
     renderTurn();
     renderSearch();
     renderMine();
@@ -371,10 +381,32 @@
           <div class="bar"><div class="fill" id="pFill"></div></div>
           <div class="times"><span id="pCur">0:00</span><span id="pDur">${fmtTime(np.duration)}</span></div>
         </div>
+        <div class="hero-vote" id="heroVote"></div>
       </div>`;
     const img = $("img", hero);
     img.addEventListener("error", () => { if (img.dataset.fallback) { img.src = img.dataset.fallback; img.dataset.fallback = ""; } }, { once: true });
+    renderVote();
     tick();
+  }
+
+  /** Botón "Votar para saltar" (D-007). En la página del host no hace falta: tiene "Saltar". */
+  function renderVote() {
+    const box = $("#heroVote");
+    if (!box) return;
+    const np = state?.now_playing;
+    if (!np || IS_HOST) { setHTML(box, ""); return; }
+    const { votes, needed, voters } = state.skip;
+    const voted = !!me.id && voters.includes(me.id);
+    const pct = Math.min(100, (votes / needed) * 100);
+    const [long, short] = !registered ? ["Elige un nick para votar", "Votar"]
+      : voted ? ["Votaste para saltar", "Votaste"] : ["Votar para saltar", "Saltar"];
+    const label = `<span class="lbl-long">${long}</span><span class="lbl-short">${short}</span>`;
+    setHTML(box, `
+      <button class="vote-btn${voted ? " voted" : ""}" id="voteBtn" type="button" data-vote="${voted ? "0" : "1"}"
+        ${registered ? "" : "disabled"} aria-pressed="${voted}" title="${voted ? "Toca para quitar tu voto" : `Se salta con ${needed} ${needed === 1 ? "voto" : "votos"}`}">
+        ${ICON.skip}<span>${label}</span>
+        <span class="vote-count"><span class="vote-meter"><i style="width:${pct}%"></i></span>${votes}/${needed}</span>
+      </button>`);
   }
 
   function tick() {
@@ -441,6 +473,10 @@
         if (pendingAdds.has(r.video_id)) { cls = "loading"; disabled = true; title = "Agregando…"; }
         else if (isQueued(r.video_id)) { cls = "added"; disabled = true; icon = ICON.check; title = "Ya está en la cola"; }
         else if (r.is_live) { tag = '<span class="tag live">En vivo</span>'; disabled = true; title = "No se pueden agregar transmisiones en vivo"; }
+        else if (recentWait(r.video_id)) {
+          tag = '<span class="tag warn">Sonó hace poco</span>'; disabled = true;
+          title = `Se puede pedir de nuevo en ${recentWait(r.video_id)} min`;
+        }
         else if (settings && r.duration && r.duration > settings.max_duration) {
           tag = '<span class="tag warn">Muy larga</span>'; disabled = true;
           title = `Máximo ${Math.round(settings.max_duration / 60)} minutos`;
@@ -737,6 +773,9 @@
         pendingAdds.add(t.dataset.add);
         renderSearch();
       }
+    } else if (t.dataset.vote) {
+      const np = state?.now_playing;
+      if (np) send({ type: "vote_skip", song_id: np.song_id, vote: t.dataset.vote === "1" });
     } else if (t.dataset.move) {
       moveSong(t.dataset.move, Number(t.dataset.dir));
     } else if (t.dataset.remove) {

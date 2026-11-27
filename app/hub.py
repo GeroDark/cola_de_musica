@@ -58,6 +58,14 @@ def public_id(client_id: str) -> str:
     return hashlib.sha256(client_id.encode()).hexdigest()[:12]
 
 
+def _fmt_dur(sec: int) -> str:
+    m, s = divmod(int(sec), 60)
+    if m >= 60:
+        h, m = divmod(m, 60)
+        return f"{h} h {m} min" if m else f"{h} h"
+    return f"{m} min" if not s else f"{m}:{s:02d}"
+
+
 def _canciones(n: int) -> str:
     return f"{n} canción" if n == 1 else f"{n} canciones"
 
@@ -97,6 +105,7 @@ class Hub:
             "add_song": self.on_add_song,
             "remove_song": self.on_remove_song,
             "reorder": self.on_reorder,
+            "vote_skip": self.on_vote_skip,
             "host_hello": self.on_host_hello,
         }
         self._host_handlers: dict[str, Handler] = {
@@ -130,7 +139,9 @@ class Hub:
         self.connections.discard(conn)
         if conn is self.player:
             self.player = None
-        if conn.client_id or conn.is_host:
+        if conn.client_id and await self.check_skip_votes():
+            await self.commit()  # al irse alguien, los votos que quedan pueden alcanzar
+        elif conn.client_id or conn.is_host:
             await self.broadcast_state()  # cambia la lista de conectados
 
     def online_ids(self) -> set[str]:
@@ -199,6 +210,9 @@ class Hub:
         ]
         users.sort(key=lambda u: (not u["online"], u["nick"].lower()))
         np = st.now_playing
+        voters = self.valid_votes()
+        now = time.time()
+        window = self.settings.repeat_window_min * 60
         now_playing = None
         if np is not None:
             now_playing = {
@@ -221,6 +235,11 @@ class Hub:
                 "repeat_window_min": self.settings.repeat_window_min,
             },
             "host_online": self.player is not None,
+            "skip": {"votes": len(voters), "needed": self.votes_needed(),
+                     "voters": sorted(public_id(c) for c in voters)},
+            # lo que sonó hace poco, para marcarlo en la búsqueda (no se puede volver a pedir aún)
+            "recent": [{"video_id": h["video_id"], "played_at": h["played_at"]}
+                       for h in st.history if now - h["played_at"] < window],
         }
 
     # ================================================================== búsqueda (HTTP)
@@ -326,7 +345,39 @@ class Hub:
         await self.commit()
 
     def validate_new_song(self, user: ql.User, info: VideoInfo) -> None:
-        """Límites por usuario y por canción. Se completan en la Fase E."""
+        """Límites por usuario y por canción. Se llama después del último ``await``,
+        así que nadie puede colarse entre la validación y el alta (D-019)."""
+        st, cfg = self.state, self.settings
+        if len(user.songs) >= cfg.max_pending_per_user:
+            raise ClientError("limit_pending",
+                              f"Ya tienes {cfg.max_pending_per_user} canciones esperando. "
+                              "Cuando suene alguna podrás agregar otra.")
+        if info.is_live:
+            raise ClientError("live", "No se pueden agregar transmisiones en vivo.")
+        if not info.duration:
+            raise ClientError("no_duration", "No se pudo saber cuánto dura ese video, así que no se puede agregar.")
+        if info.duration > cfg.max_duration_sec:
+            raise ClientError("too_long",
+                              f"Dura {_fmt_dur(info.duration)} y el máximo es "
+                              f"{_fmt_dur(cfg.max_duration_sec)}. Busca una versión más corta.")
+        np = st.now_playing
+        if np is not None and np.song.video_id == info.video_id:
+            raise ClientError("duplicate", "Esa canción está sonando ahora mismo.")
+        for song in ql.project_queue(st.queue):
+            if song.video_id == info.video_id:
+                if song.owner_id == user.client_id:
+                    raise ClientError("duplicate", "Esa canción ya está en tu lista.")
+                raise ClientError("duplicate", f"Esa canción ya está en la cola (la pidió {self.nick_of(song.owner_id)}).")
+        window = cfg.repeat_window_min * 60
+        now = time.time()
+        recent = [h["played_at"] for h in st.history
+                  if h["video_id"] == info.video_id and now - h["played_at"] < window]
+        if recent:
+            ago = now - max(recent)
+            wait = max(1, round((window - ago) / 60))
+            raise ClientError("recent",
+                              f"Esa canción sonó {'hace un momento' if ago < 60 else f'hace {round(ago / 60)} min'}. "
+                              f"Podrás pedirla de nuevo en {wait} min.")
 
     async def on_remove_song(self, conn: Connection, msg: dict[str, Any]) -> None:
         user = self._require_user(conn)
@@ -361,6 +412,42 @@ class Hub:
         else:
             await conn.send({"type": "player_command", "action": "standby"})
         await self.broadcast_state()
+
+    # ================================================================== votación para saltar (D-007)
+
+    def valid_votes(self) -> set[str]:
+        """Votos que cuentan: solo los de usuarios conectados."""
+        return self.state.skip_votes & self.online_ids()
+
+    def votes_needed(self) -> int:
+        """Se salta con MÁS de la mitad de los conectados."""
+        return len(self.online_ids()) // 2 + 1
+
+    async def check_skip_votes(self) -> bool:
+        """Si los votos alcanzan, salta la canción. Devuelve True si saltó."""
+        np = self.state.now_playing
+        votes = len(self.valid_votes())
+        if np is None or votes == 0 or votes < self.votes_needed():
+            return False
+        online = len(self.online_ids())
+        self.event(f"Se saltó «{np.song.title}» por votación ({votes} de {online})", "vote")
+        await self.advance()
+        return True
+
+    async def on_vote_skip(self, conn: Connection, msg: dict[str, Any]) -> None:
+        user = self._require_user(conn)
+        np = self.state.now_playing
+        if np is None:
+            raise ClientError("nothing_playing", "No está sonando nada.")
+        # el cliente manda el song_id que ve: si ya cambió de canción, el voto no se aplica a la nueva
+        if msg.get("song_id") not in (None, np.song.song_id):
+            return
+        if msg.get("vote", True) is False:
+            self.state.skip_votes.discard(user.client_id)
+        else:
+            self.state.skip_votes.add(user.client_id)
+        await self.check_skip_votes()
+        await self.commit()
 
     async def on_host_take_player(self, conn: Connection, msg: dict[str, Any]) -> None:
         await self._set_player(conn)
@@ -419,6 +506,8 @@ class Hub:
         code = msg.get("code")
         reason = PLAYER_ERRORS.get(code, f"error {code}") if isinstance(code, int) else "error desconocido"
         self.event(f"No se pudo reproducir «{np.song.title}» ({reason}). Se saltó.", "error")
+        self.state.history = [h for h in self.state.history
+                              if not (h["video_id"] == np.song.video_id and h["played_at"] == np.started_at)]
         await self.advance()
         await self.commit()
 
@@ -487,6 +576,7 @@ class Hub:
         for c in [c for c in self.connections if c.client_id == cid]:
             await c.send({"type": "kicked", "message": "El host te sacó de la rocola."})
             c.client_id = None
+        await self.check_skip_votes()  # hay un conectado menos: los votos pueden alcanzar
         await self.commit()
 
     async def on_host_clear_user(self, conn: Connection, msg: dict[str, Any]) -> None:
