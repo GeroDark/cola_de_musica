@@ -159,7 +159,6 @@ Instálalo desde python.org marcando **"Add python.exe to PATH"** y vuelve a abr
 ## Para desarrolladores
 
 - **Stack:** Python + FastAPI + WebSockets, yt-dlp para buscar, HTML/JS/CSS sin build, YouTube IFrame API en el host. Estado en memoria y en `data/state.json`.
-- **Documentación del proyecto:** [PLAN_MAESTRO.md](PLAN_MAESTRO.md) (fases, estructura, protocolo) y [DECISIONES.md](DECISIONES.md) (cada decisión con su motivo).
 - **Tests:** `.venv\Scripts\python -m pytest`
 - **Pruebas en navegador real** (usan el Chrome instalado y YouTube real):
   ```bat
