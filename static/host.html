@@ -12,7 +12,7 @@
     // en una IP; con "localhost" suenan todos (D-028). 127.0.0.1 es esta misma PC: se cambia solo.
     if (location.hostname === "127.0.0.1") location.replace("http://localhost:" + location.port + location.pathname + location.search);
   </script>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💿</text></svg>">
+  <link rel="icon" href="/static/rocola.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.youtube.com">
@@ -24,7 +24,7 @@
   <div class="conn-banner" id="connBanner">Sin conexión · reconectando…</div>
 
   <header class="topbar">
-    <div class="brand"><span class="vinyl" id="brandVinyl"></span><span>Rocola</span><small>Host</small></div>
+    <div class="brand"><span class="vinyl" id="brandVinyl"></span><span>Rocola</span><span class="office-tag" data-office hidden></span><small>Host</small></div>
     <div class="topbar-right">
       <button class="btn btn-ghost btn-sm" id="joinBtn" type="button" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -63,7 +63,6 @@
             <svg viewBox="0 0 24 24"><path d="M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83Z" fill="currentColor"/><rect x="17" y="5" width="2.8" height="14" rx="1.2" fill="currentColor"/></svg>
             Saltar
           </button>
-          <span class="vote-pill" id="votePill" hidden></span>
           <span class="transport-spacer"></span>
           <div class="seg" role="group" aria-label="Canciones por turno">
             <span class="seg-label">Por turno</span>
@@ -201,6 +200,7 @@
   <!-- QR en grande para escanear de lejos -->
   <div class="modal qr-modal" id="qrModal" hidden>
     <div class="qr-modal-card" role="dialog" aria-label="Código QR para unirse">
+      <div class="qr-modal-office" data-office hidden></div>
       <div class="qr-big" id="qrBig"></div>
       <div class="qr-modal-text">
         <div class="eyebrow">Escanea para pedir canciones</div>

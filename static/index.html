@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Rocola</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💿</text></svg>">
+  <link rel="icon" href="/static/rocola.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
@@ -18,7 +18,7 @@
   <div class="conn-banner" id="connBanner">Sin conexión · reconectando…</div>
 
   <header class="topbar">
-    <div class="brand"><span class="vinyl" id="brandVinyl"></span><span>Rocola</span></div>
+    <div class="brand"><span class="vinyl" id="brandVinyl"></span><span>Rocola</span><span class="office-tag" data-office hidden></span></div>
     <button class="me-chip" id="meChip" type="button" aria-label="Cambiar nick" hidden>
       <span class="conn-dot" id="connDot"></span>
       <span class="avatar sm" id="meAvatar"></span>
@@ -94,6 +94,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
       <span class="vinyl big"></span>
+      <div class="office-tag office-tag-lg" data-office hidden></div>
       <h2 id="nickTitle">¡Bienvenido a la Rocola!</h2>
       <p class="lead" id="nickLead">Elige un nick para pedir canciones. Así sabrán quién puso cada tema.</p>
       <div class="field">

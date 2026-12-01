@@ -1,4 +1,4 @@
-r"""Prueba de límites y votación (Fase E) en un navegador real (Chrome vía Playwright, YouTube real).
+r"""Prueba de límites (Fase E; la votación se quitó en la Fase H) en un navegador real (Chrome vía Playwright, YouTube real).
 
 Requiere: pip install -r requirements-dev.txt
 Servidor aparte con datos limpios (cmd):
@@ -136,40 +136,24 @@ with sync_playwright() as p:
     add_enabled(beto, 2)
     print("✓ Beto agregó 2 canciones")
 
-    # ------------------------------------------------------------------ votar para saltar
+    # ------------------------------------------------------------------ saltar: solo el host (D-033)
     first = now_song(ana)
     first_title = ana.evaluate("window.Rocola.state.now_playing.title")
-    expect(ana.locator("#voteBtn")).to_contain_text("0/2")
-    ana.click("#voteBtn")
-    expect(ana.locator("#voteBtn")).to_have_class("vote-btn voted", timeout=5000)
-    expect(beto.locator("#voteBtn")).to_contain_text("1/2", timeout=5000)
-    assert now_song(ana) == first
-    shot(ana, "03_movil_voto")
-    shot(beto, "04_escritorio_un_voto")
-    print("✓ Ana vota: todos ven 1/2 y sigue sonando la misma")
+    assert ana.locator(".vote-btn").count() == 0 and beto.locator(".vote-btn").count() == 0
+    assert "skip" not in ana.evaluate("window.Rocola.state")
+    shot(ana, "03_movil_sin_votar")
+    print("✓ en el celular y en la compu ya no hay botón para votar")
 
-    # quitar el voto y volver a votar
-    ana.click("#voteBtn")
-    expect(beto.locator("#voteBtn")).to_contain_text("0/2", timeout=5000)
-    ana.click("#voteBtn")
-    expect(beto.locator("#voteBtn")).to_contain_text("1/2", timeout=5000)
-    print("✓ quitar el voto y volver a votar")
-
-    # el host ve los votos junto a sus controles
     host_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     host = host_ctx.new_page(); watch(host, "host")
     host.goto(f"{LOCAL}/host?token={TOKEN}")
-    expect(host.locator("#votePill")).to_contain_text("1 de 2", timeout=10000)
     host.wait_for_function("window.RocolaHost && window.RocolaHost.mode !== 'loading'", timeout=30000)
-    shot(host, "05_host_votos")
-    print("✓ el host ve «1 de 2 para saltar» (su pestaña no cuenta como persona)")
-
-    beto.click("#voteBtn")
+    expect(host.locator("#skipBtn")).to_be_enabled(timeout=10000)
+    host.click("#skipBtn")
     ana.wait_for_function(f"window.Rocola.state.now_playing && window.Rocola.state.now_playing.song_id !== {first!r}", timeout=10000)
-    expect(carla.locator("#feedArea")).to_contain_text("por votación (2 de 3)", timeout=5000)
-    expect(ana.locator("#voteBtn")).to_contain_text("0/2", timeout=5000)
-    expect(host.locator("#votePill")).to_be_hidden()
-    print("✓ con 2 de 3 se salta; los votos vuelven a 0")
+    expect(carla.locator("#feedArea")).to_contain_text("El host saltó", timeout=5000)
+    shot(host, "05_host_salto")
+    print("✓ el host salta la canción con su botón")
 
     # ------------------------------------------------------------------ lo que sonó hace poco
     search(carla, first_title)

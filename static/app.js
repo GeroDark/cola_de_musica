@@ -84,7 +84,6 @@
     listX: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12M3 12h8M3 18h6"/><path d="m15 14 6 6M21 14l-6 6"/></svg>',
     play: '<svg viewBox="0 0 24 24"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2Z" fill="currentColor"/></svg>',
     pause: '<svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor"/></svg>',
-    skip: '<svg viewBox="0 0 24 24"><path d="M4.5 5.6v12.8a1 1 0 0 0 1.55.83l9.4-6.4a1 1 0 0 0 0-1.66l-9.4-6.4a1 1 0 0 0-1.55.83Z" fill="currentColor"/><rect x="17" y="5" width="2.8" height="14" rx="1.2" fill="currentColor"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
     expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
     wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>',
@@ -303,9 +302,9 @@
   // ================================================================ render
 
   function render() {
+    renderOffice();
     renderMe();
     renderHero();
-    renderVote();
     renderTurn();
     renderSearch();
     renderMine();
@@ -313,6 +312,16 @@
     renderPeople();
     renderFeed();
     renderBadges();
+  }
+
+  /** Nombre de la oficina (D-034): en la barra de arriba, al elegir nick, en el QR y en la pestaña. */
+  function renderOffice() {
+    const name = state?.settings?.name || "";
+    for (const el of document.querySelectorAll("[data-office]")) {
+      if (el.textContent !== name) { el.textContent = name; el.title = name; }
+      el.hidden = !name;
+    }
+    if (!IS_HOST) document.title = name ? `Rocola · ${name}` : "Rocola";
   }
 
   function renderMe() {
@@ -381,32 +390,10 @@
           <div class="bar"><div class="fill" id="pFill"></div></div>
           <div class="times"><span id="pCur">0:00</span><span id="pDur">${fmtTime(np.duration)}</span></div>
         </div>
-        <div class="hero-vote" id="heroVote"></div>
       </div>`;
     const img = $("img", hero);
     img.addEventListener("error", () => { if (img.dataset.fallback) { img.src = img.dataset.fallback; img.dataset.fallback = ""; } }, { once: true });
-    renderVote();
     tick();
-  }
-
-  /** Botón "Votar para saltar" (D-007). En la página del host no hace falta: tiene "Saltar". */
-  function renderVote() {
-    const box = $("#heroVote");
-    if (!box) return;
-    const np = state?.now_playing;
-    if (!np || IS_HOST) { setHTML(box, ""); return; }
-    const { votes, needed, voters } = state.skip;
-    const voted = !!me.id && voters.includes(me.id);
-    const pct = Math.min(100, (votes / needed) * 100);
-    const [long, short] = !registered ? ["Elige un nick para votar", "Votar"]
-      : voted ? ["Votaste para saltar", "Votaste"] : ["Votar para saltar", "Saltar"];
-    const label = `<span class="lbl-long">${long}</span><span class="lbl-short">${short}</span>`;
-    setHTML(box, `
-      <button class="vote-btn${voted ? " voted" : ""}" id="voteBtn" type="button" data-vote="${voted ? "0" : "1"}"
-        ${registered ? "" : "disabled"} aria-pressed="${voted}" title="${voted ? "Toca para quitar tu voto" : `Se salta con ${needed} ${needed === 1 ? "voto" : "votos"}`}">
-        ${ICON.skip}<span>${label}</span>
-        <span class="vote-count"><span class="vote-meter"><i style="width:${pct}%"></i></span>${votes}/${needed}</span>
-      </button>`);
   }
 
   function tick() {
@@ -773,9 +760,6 @@
         pendingAdds.add(t.dataset.add);
         renderSearch();
       }
-    } else if (t.dataset.vote) {
-      const np = state?.now_playing;
-      if (np) send({ type: "vote_skip", song_id: np.song_id, vote: t.dataset.vote === "1" });
     } else if (t.dataset.move) {
       moveSong(t.dataset.move, Number(t.dataset.dir));
     } else if (t.dataset.remove) {

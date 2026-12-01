@@ -54,7 +54,6 @@ class AppState:
         self.history: list[dict[str, Any]] = []  # {video_id, title, owner_id, played_at}
         self.feed: deque[dict[str, Any]] = deque(maxlen=feed_size)
         self.feed_seq = 0
-        self.skip_votes: set[str] = set()  # client_ids; no se guardan
         self._generated_token = ""
         self._env_token = env_token
         self._load()

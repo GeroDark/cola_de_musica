@@ -159,6 +159,27 @@
   document.addEventListener("pointerdown", unlock, true);
   document.addEventListener("keydown", (e) => { if (e.key !== "Escape") unlock(); }, true);
 
+  /** Si el navegador ya deja sonar sin clic (la ventana propia del host, D-032), no se pide el clic.
+   *  Se prueba reproduciendo un instante de silencio; si el navegador lo bloquea, queda el botón. */
+  function probeAutoplay() {
+    const n = 800; // 0,1 s de silencio, WAV 8 kHz / 8 bits
+    const v = new DataView(new ArrayBuffer(44 + n));
+    const str = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    str(0, "RIFF"); v.setUint32(4, 36 + n, true); str(8, "WAVE");
+    str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    str(36, "data"); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+    // data: y no blob:, así no hay que revocar nada (revocarlo mientras carga ensucia la consola)
+    const src = "data:audio/wav;base64," + btoa(String.fromCharCode(...new Uint8Array(v.buffer)));
+    // sin muted ni volumen 0: con eso el navegador lo dejaría sonar siempre y la prueba no serviría
+    const audio = new Audio(src);
+    try {
+      audio.play().then(() => { audio.pause(); unlock(); }, () => {});
+    } catch { /* sin autoplay: queda el botón "Iniciar reproducción" */ }
+  }
+  probeAutoplay();
+
   function onPlayerReady() {
     playerReady = true;
     apiFailed = false;
@@ -298,13 +319,6 @@
     play.setAttribute("aria-label", paused ? "Reproducir" : "Pausar");
     play.title = paused ? "Reproducir (barra espaciadora)" : "Pausar (barra espaciadora)";
     $("#skipBtn").disabled = !np;
-    const votes = np ? st.skip.votes : 0;
-    const pill = $("#votePill");
-    pill.hidden = !votes;
-    if (votes) {
-      pill.textContent = `🗳️ ${votes} de ${st.skip.needed} para saltar`;
-      pill.title = "Votos de la gente para saltar esta canción";
-    }
     $("#clearQueueBtn").disabled = !st.queue.length;
     for (const b of document.querySelectorAll("[data-per-turn]")) {
       const on = Number(b.dataset.perTurn) === st.settings.per_turn;
@@ -312,7 +326,8 @@
       b.setAttribute("aria-pressed", String(on));
     }
     $("#joinBtn").hidden = R.registered || !!localStorage.getItem("rocola.nick");
-    document.title = np ? `${np.paused ? "❚❚" : "▶"} ${np.title} — Rocola` : "Rocola — Host";
+    const rocola = st.settings.name ? `Rocola · ${st.settings.name}` : "Rocola";
+    document.title = np ? `${np.paused ? "❚❚" : "▶"} ${np.title} — ${rocola}` : `${rocola} — Host`;
   }
 
   function togglePlay() {

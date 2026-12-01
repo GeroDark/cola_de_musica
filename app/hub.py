@@ -105,7 +105,6 @@ class Hub:
             "add_song": self.on_add_song,
             "remove_song": self.on_remove_song,
             "reorder": self.on_reorder,
-            "vote_skip": self.on_vote_skip,
             "host_hello": self.on_host_hello,
         }
         self._host_handlers: dict[str, Handler] = {
@@ -139,9 +138,7 @@ class Hub:
         self.connections.discard(conn)
         if conn is self.player:
             self.player = None
-        if conn.client_id and await self.check_skip_votes():
-            await self.commit()  # al irse alguien, los votos que quedan pueden alcanzar
-        elif conn.client_id or conn.is_host:
+        if conn.client_id or conn.is_host:
             await self.broadcast_state()  # cambia la lista de conectados
 
     def online_ids(self) -> set[str]:
@@ -210,7 +207,6 @@ class Hub:
         ]
         users.sort(key=lambda u: (not u["online"], u["nick"].lower()))
         np = st.now_playing
-        voters = self.valid_votes()
         now = time.time()
         window = self.settings.repeat_window_min * 60
         now_playing = None
@@ -233,10 +229,9 @@ class Hub:
                 "max_pending": self.settings.max_pending_per_user,
                 "max_duration": self.settings.max_duration_sec,
                 "repeat_window_min": self.settings.repeat_window_min,
+                "name": self.settings.office_name or "",  # nombre de la oficina (D-034)
             },
             "host_online": self.player is not None,
-            "skip": {"votes": len(voters), "needed": self.votes_needed(),
-                     "voters": sorted(public_id(c) for c in voters)},
             # lo que sonó hace poco, para marcarlo en la búsqueda (no se puede volver a pedir aún)
             "recent": [{"video_id": h["video_id"], "played_at": h["played_at"]}
                        for h in st.history if now - h["played_at"] < window],
@@ -413,42 +408,6 @@ class Hub:
             await conn.send({"type": "player_command", "action": "standby"})
         await self.broadcast_state()
 
-    # ================================================================== votación para saltar (D-007)
-
-    def valid_votes(self) -> set[str]:
-        """Votos que cuentan: solo los de usuarios conectados."""
-        return self.state.skip_votes & self.online_ids()
-
-    def votes_needed(self) -> int:
-        """Se salta con MÁS de la mitad de los conectados."""
-        return len(self.online_ids()) // 2 + 1
-
-    async def check_skip_votes(self) -> bool:
-        """Si los votos alcanzan, salta la canción. Devuelve True si saltó."""
-        np = self.state.now_playing
-        votes = len(self.valid_votes())
-        if np is None or votes == 0 or votes < self.votes_needed():
-            return False
-        online = len(self.online_ids())
-        self.event(f"Se saltó «{np.song.title}» por votación ({votes} de {online})", "vote")
-        await self.advance()
-        return True
-
-    async def on_vote_skip(self, conn: Connection, msg: dict[str, Any]) -> None:
-        user = self._require_user(conn)
-        np = self.state.now_playing
-        if np is None:
-            raise ClientError("nothing_playing", "No está sonando nada.")
-        # el cliente manda el song_id que ve: si ya cambió de canción, el voto no se aplica a la nueva
-        if msg.get("song_id") not in (None, np.song.song_id):
-            return
-        if msg.get("vote", True) is False:
-            self.state.skip_votes.discard(user.client_id)
-        else:
-            self.state.skip_votes.add(user.client_id)
-        await self.check_skip_votes()
-        await self.commit()
-
     async def on_host_take_player(self, conn: Connection, msg: dict[str, Any]) -> None:
         await self._set_player(conn)
         await self.broadcast_state()
@@ -474,7 +433,6 @@ class Hub:
     async def advance(self) -> None:
         """Pasa a la siguiente canción de la cola (o a "esperando canciones")."""
         st = self.state
-        st.skip_votes.clear()
         song = ql.next_song(st.queue)
         if song is None:
             st.now_playing = None
@@ -571,12 +529,10 @@ class Hub:
     async def on_host_kick_user(self, conn: Connection, msg: dict[str, Any]) -> None:
         cid = self._client_by_public_id(msg.get("user_id"))
         user = ql.remove_user(self.state.queue, cid)
-        self.state.skip_votes.discard(cid)
         self.event(f"El host expulsó a {user.nick if user else 'alguien'}", "kick")
         for c in [c for c in self.connections if c.client_id == cid]:
             await c.send({"type": "kicked", "message": "El host te sacó de la rocola."})
             c.client_id = None
-        await self.check_skip_votes()  # hay un conectado menos: los votos pueden alcanzar
         await self.commit()
 
     async def on_host_clear_user(self, conn: Connection, msg: dict[str, Any]) -> None:
