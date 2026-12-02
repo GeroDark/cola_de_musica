@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import queue_logic as ql
+from .memory import Memory
 from .queue_logic import QueueState, Song
 
 log = logging.getLogger("rocola.state")
@@ -35,6 +36,7 @@ class NowPlaying:
     position: float = 0.0    # último valor informado por el reproductor del host
     updated_at: float = 0.0  # cuándo se recibió ``position``
     paused: bool = False
+    reason: str = ""         # solo canciones de la rocola: el artista que la motivó (D-035)
 
     def current_position(self, now: float | None = None) -> float:
         if self.paused or not self.updated_at:
@@ -46,14 +48,16 @@ class NowPlaying:
 
 class AppState:
     def __init__(self, path: Path, *, feed_size: int = 50, default_per_turn: int = 1,
-                 env_token: str | None = None) -> None:
+                 env_token: str | None = None, auto_enabled: bool = True) -> None:
         self.path = path
+        self._auto_enabled = auto_enabled
         self._default_per_turn = default_per_turn
         self.queue = QueueState(per_turn=default_per_turn)
         self.now_playing: NowPlaying | None = None
         self.history: list[dict[str, Any]] = []  # {video_id, title, owner_id, played_at}
         self.feed: deque[dict[str, Any]] = deque(maxlen=feed_size)
         self.feed_seq = 0
+        self.memory = Memory(enabled=auto_enabled)  # memoria musical (D-035)
         self._generated_token = ""
         self._env_token = env_token
         self._load()
@@ -92,6 +96,7 @@ class AppState:
             "history": self.history,
             "feed": list(self.feed),
             "feed_seq": self.feed_seq,
+            "memory": self.memory.to_dict(),
         }
 
     def save(self) -> None:
@@ -123,6 +128,7 @@ class AppState:
             self.history = list(data.get("history", []))
             self.feed.extend(data.get("feed", []))
             self.feed_seq = int(data.get("feed_seq", 0))
+            self.memory = Memory.from_dict(data.get("memory"), self._auto_enabled)
         except (OSError, ValueError, KeyError, TypeError):
             broken = self.path.with_name(f"{self.path.stem}.corrupto-{int(time.time())}.json")
             log.exception("state.json no se pudo leer; se guarda una copia en %s y se empieza de cero", broken)
@@ -138,4 +144,5 @@ class AppState:
         self.history = []
         self.feed.clear()
         self.feed_seq = 0
+        self.memory = Memory(enabled=self._auto_enabled)
         self._generated_token = ""

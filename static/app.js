@@ -91,7 +91,7 @@
 
   const FEED_ICON = {
     join: "👋", nick: "✏️", add: "➕", remove: "➖", play: "🎵", skip: "⏭️",
-    error: "⚠️", kick: "🚪", settings: "⚙️", vote: "🗳️", info: "•",
+    error: "⚠️", kick: "🚪", settings: "⚙️", vote: "🗳️", auto: "🤖", info: "•",
   };
 
   // ================================================================ estado del cliente
@@ -385,7 +385,9 @@
         <div class="eyebrow"><span class="live-dot"></span><span id="heroLabel">${np.paused ? "En pausa" : "Sonando ahora"}</span></div>
         <h1 class="hero-title" title="${esc(np.title)}">${esc(np.title)}</h1>
         ${np.channel ? `<div class="hero-meta">${esc(np.channel)}</div>` : ""}
-        <div class="hero-owner">${avatar(np.owner_nick, np.owner, "sm")}<span>Pedida por <b>${esc(np.owner_nick)}</b>${mine ? " · ¡tú!" : ""}</span></div>
+        ${np.auto
+          ? `<div class="hero-owner is-auto"><span class="bot-badge" aria-hidden="true">🤖</span><span>Elegida por la rocola${np.reason ? ` · porque escucharon <b>${esc(np.reason)}</b>` : ""}</span></div>`
+          : `<div class="hero-owner">${avatar(np.owner_nick, np.owner, "sm")}<span>Pedida por <b>${esc(np.owner_nick)}</b>${mine ? " · ¡tú!" : ""}</span></div>`}
         <div class="progress">
           <div class="bar"><div class="fill" id="pFill"></div></div>
           <div class="times"><span id="pCur">0:00</span><span id="pDur">${fmtTime(np.duration)}</span></div>
@@ -557,8 +559,9 @@
     meta.textContent = q.length ? `${plural(q.length, "canción", "canciones")} · ${fmtWait(total)}` : "";
 
     if (!q.length) {
-      area.innerHTML = emptyState(ICON.queue, "La cola está vacía",
-        "Las canciones se turnan entre personas: nadie acapara la rocola.");
+      area.innerHTML = emptyState(ICON.queue, "La cola está vacía", state.auto?.status === "ready"
+        ? "Si nadie pide nada, la rocola elige sola según lo que escucharon. 🤖"
+        : "Las canciones se turnan entre personas: nadie acapara la rocola.");
       return;
     }
     area.innerHTML = `<ul class="list">${q.map((s, i) => {

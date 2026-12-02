@@ -326,9 +326,70 @@
       b.setAttribute("aria-pressed", String(on));
     }
     $("#joinBtn").hidden = R.registered || !!localStorage.getItem("rocola.nick");
+    renderAuto(st);
     const rocola = st.settings.name ? `Rocola · ${st.settings.name}` : "Rocola";
     document.title = np ? `${np.paused ? "❚❚" : "▶"} ${np.title} — ${rocola}` : `${rocola} — Host`;
   }
+
+  // ================================================================ rocola automática (D-035)
+
+  function renderAuto(st) {
+    const a = st.auto;
+    if (!a) return;
+    const np = st.now_playing;
+    const idle = !np && !st.queue.length;
+    const sw = $("#autoSwitch");
+    sw.setAttribute("aria-checked", String(a.enabled));
+    sw.title = a.enabled ? "Apagar la rocola automática" : "Encender la rocola automática";
+    $("#autoCard").classList.toggle("is-on", a.enabled && a.status === "ready");
+
+    const hours = R.plural(a.idle_hours, "hora", "horas");
+    const status = {
+      off: "Apagada: cuando la cola se vacía, queda en silencio.",
+      learning: `Aprendiendo lo que les gusta. Empieza a elegir cuando hayan pedido ${a.needed} canciones.`,
+      paused: `En pausa: nadie pide canciones hace más de ${hours}. Vuelve sola cuando alguien pida una.`,
+      failing: "Se detuvo: varias canciones seguidas no se pudieron reproducir. Vuelve cuando alguien pida una.",
+      ready: np?.auto ? "Está sonando una que eligió ella. Si la saltas, aprende que esa no va."
+        : idle && a.busy ? "Eligiendo una canción…"
+        : "Si la cola se vacía, elige sola según lo que escucharon: más del mismo artista y a veces uno parecido.",
+    }[a.status] || "";
+    const el = $("#autoStatus");
+    if (el.textContent !== status) el.textContent = status;
+    el.classList.toggle("is-busy", a.status === "ready" && idle && a.busy);
+
+    const learning = a.enabled && a.status === "learning";
+    $("#autoLearn").hidden = !learning;
+    if (learning) {
+      $("#autoLearnFill").style.width = `${Math.min(100, (a.learned / a.needed) * 100)}%`;
+      $("#autoLearnText").textContent = `${a.learned} de ${a.needed}`;
+    }
+
+    const artists = $("#autoArtists");
+    artists.hidden = !a.top.length;
+    const html = a.top.length
+      ? `<span class="auto-artists-label">Lo más escuchado</span>${a.top.map((n) => `<span class="chip">${esc(n)}</span>`).join("")}`
+      : "";
+    R.setHTML(artists, html);
+
+    $("#autoNowBtn").hidden = !(a.enabled && idle && !a.busy && ["ready", "paused", "failing"].includes(a.status));
+    $("#autoClearBtn").hidden = !a.learned;
+    $("#autoActions").hidden = $("#autoNowBtn").hidden && $("#autoClearBtn").hidden;
+  }
+
+  $("#autoSwitch").addEventListener("click", () => {
+    const on = $("#autoSwitch").getAttribute("aria-checked") !== "true";
+    R.send({ type: "host_set_auto", on });
+  });
+  $("#autoNowBtn").addEventListener("click", () => R.send({ type: "host_auto_now" }));
+  $("#autoClearBtn").addEventListener("click", async () => {
+    const n = R.state?.auto?.learned || 0;
+    const ok = await confirmDialog({
+      ico: "🧠", title: "¿Borrar la memoria de la rocola?",
+      text: `Olvida ${n === 1 ? "la canción que aprendió" : `las ${n} canciones que aprendió`} y vuelve a aprender desde cero.`,
+      ok: "Borrar memoria",
+    });
+    if (ok) R.send({ type: "host_clear_memory" });
+  });
 
   function togglePlay() {
     const np = R.state?.now_playing;

@@ -6,6 +6,7 @@ Una rocola para la oficina. Corre en la PC conectada al parlante: cualquiera en 
 - Turnos justos: suena una canción de cada persona, por orden (1 o 2 por turno, lo elige el host).
 - El host controla todo desde su ventana: play/pausa, saltar, quitar canciones, expulsar.
 - Una por oficina: si varias oficinas comparten el WiFi, cada una tiene la suya, con su nombre.
+- Nunca en silencio: si la cola se vacía, la rocola elige sola una canción según lo que vienen escuchando.
 
 ---
 
@@ -85,12 +86,40 @@ Controles del host (solo el host puede saltar canciones):
 | 🗑 en la cola | Quita esa canción |
 | En **Personas**: vaciar lista / expulsar | Quita las canciones de alguien o lo saca de la rocola |
 | **Pedir canciones** | El host también puede agregar canciones con su propio nick |
+| **Rocola automática** (interruptor) | Si la cola se vacía, la rocola elige sola. Ver [abajo](#rocola-automática) |
 
 > Si la abres en el navegador de siempre (por ejemplo con `HOST_VENTANA=0`), haz clic una vez en **"Iniciar reproducción"**: los navegadores piden un clic antes de reproducir con sonido.
 >
 > Ábrela siempre **en esta misma PC** con el link `http://localhost:8000/host?token=…`. Si la abres por IP (`192.168…`), YouTube bloquea muchos videos oficiales y se saltarían solos. La página avisa si pasa.
 >
 > El link del host es **privado** (tiene una clave). No lo compartas.
+
+### Rocola automática
+
+Cuando se acaba la última canción de la cola y nadie pidió otra, **la rocola elige una sola**, según lo que vienen escuchando. Así la música no se corta cuando a nadie se le ocurre qué poner.
+
+- **Aprende de lo que piden las personas**, nunca de lo que pone ella. Empieza a elegir cuando ya se pidieron 3 canciones.
+- **Primero el artista:** sortea uno de los más escuchados (los más pedidos y los más recientes tienen más chance). Casi siempre pone otra canción de ese artista y, a veces, una de un artista parecido. Las parecidas salen del "Mix" que arma YouTube para esa canción.
+- **No repite** lo que sonó en las últimas 3 horas.
+- En "Sonando ahora" se ve **"🤖 Elegida por la rocola · porque escucharon Coldplay"**.
+- **Si alguien pide una canción**, suena apenas termine la que puso la rocola: no la corta a la mitad.
+- **Si el host la salta**, la rocola aprende que esa no va: no la vuelve a poner y baja un poco a ese artista.
+- **Se detiene sola** si pasan 3 horas sin que nadie pida nada, así no suena toda la noche. Vuelve apenas alguien pide una.
+
+En la ventana del host, el panel **Rocola automática** muestra lo que aprendió (los artistas más escuchados) y tiene:
+- el **interruptor** para encenderla o apagarla;
+- **Que elija ahora**, para arrancar con la cola vacía (por ejemplo, a la mañana);
+- **Borrar memoria**, para que vuelva a aprender desde cero.
+
+La memoria es de cada rocola: cada oficina aprende su propio gusto.
+
+**Dónde se guarda:** en esta PC, en el archivo `data/state.json` de la carpeta de la rocola (en la parte `"memory"`), junto con la cola. No se sube a internet ni a GitHub. Guarda:
+- las últimas 500 canciones que pidieron las personas: video, título, canal, artista y cuándo sonó. No guarda quién la pidió;
+- los saltos del host a canciones que eligió la rocola, de los últimos 30 días;
+- las canciones que no debe volver a elegir, porque el host las saltó o YouTube no dejó reproducirlas;
+- si está encendida y cuándo fue el último pedido.
+
+Se guarda sola en cada cambio y sobrevive a reinicios. Se borra con **Borrar memoria**, o borrando la carpeta `data`.
 
 ### Desde el celular (todos)
 
@@ -121,6 +150,8 @@ Las opciones van en el archivo `.env` de la carpeta de la rocola. Ese archivo se
 | `HOST_TOKEN` | *(se genera)* | Clave fija para el link del host. Si está vacío, se genera una y se guarda en `data/state.json`. |
 | `PUBLIC_HOST` | *(se detecta)* | IP o nombre que aparece en el link para compartir, por si se detecta mal (VPN, Hamachi, varias placas de red). |
 | `HOST_VENTANA` | `1` | `1`: el host se abre en su propia ventana de Chrome/Edge y suena sin clic. `0`: en el navegador de siempre. |
+| `AUTOMATICA` | `1` | Rocola automática encendida (`1`) o apagada (`0`) al empezar. Después manda el interruptor de la ventana del host. |
+| `AUTOMATICA_HORAS` | `3` | La rocola automática se detiene si pasan estas horas sin pedidos (de 1 a 24). |
 | `MAX_PENDING_PER_USER` | `5` | Canciones esperando por persona. |
 | `MAX_DURATION_MIN` | `10` | Duración máxima de una canción, en minutos. |
 | `REPEAT_WINDOW_MIN` | `30` | Minutos antes de poder repetir una canción (`0` = se puede repetir enseguida). |
@@ -183,8 +214,16 @@ Mira el nombre que aparece arriba, al lado de "Rocola". Escanea el QR de tu ofic
 **Quiero cambiar el nombre de la oficina.**
 Abre el archivo `.env` de la carpeta de la rocola con el Bloc de notas, cambia la línea `NOMBRE_OFICINA="…"` y reinicia la rocola. Si borras esa línea, vuelve a preguntarlo al arrancar.
 
+**La rocola automática pone cosas que no nos gustan.**
+- Sáltala con **Saltar**: esa canción no vuelve y su artista pierde peso.
+- Si eligió mal desde el principio, usa **Borrar memoria** en el panel "Rocola automática" y pidan unas cuantas canciones de lo que sí les gusta.
+- Si prefieren el silencio cuando la cola se vacía, apágala con el interruptor.
+
+**La rocola automática no pone nada.**
+Mira el panel "Rocola automática" en la ventana del host. Ahí dice si está apagada, si todavía está aprendiendo (necesita 3 canciones pedidas) o si está en pausa porque nadie pidió nada en 3 horas. En ese caso, toca **Que elija ahora**.
+
 **Quiero empezar de cero.**
-Detén la rocola y borra la carpeta `data`. Se pierden la cola, los usuarios y el historial, y se genera una clave nueva para el host.
+Detén la rocola y borra la carpeta `data`. Se pierden la cola, los usuarios, el historial y la memoria de la rocola automática, y se genera una clave nueva para el host.
 
 **No se pudo instalar Python automáticamente.**
 Se abre la página de python.org: instálalo marcando **"Add python.exe to PATH"** y vuelve a abrir `Iniciar Rocola.cmd`.
@@ -206,6 +245,7 @@ Se abre la página de python.org: instálalo marcando **"Add python.exe to PATH"
   .venv\Scripts\python scripts\ui_check.py     http://127.0.0.1:8765 %TEMP%\capturas-ui
   .venv\Scripts\python scripts\host_check.py   http://127.0.0.1:8765 tok-prueba-host %TEMP%\capturas-host
   .venv\Scripts\python scripts\limits_check.py http://127.0.0.1:8765 tok-prueba-host %TEMP%\capturas-limites
+  .venv\Scripts\python scripts\auto_check.py   http://127.0.0.1:8765 tok-prueba-host %TEMP%\capturas-auto
 
   rem la ventana propia del host suena sin clic (servidor arrancado con run.py --abrir):
   .venv\Scripts\python scripts\autoplay_check.py http://IP-DE-LA-RED:8765

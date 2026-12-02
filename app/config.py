@@ -29,6 +29,8 @@ class Settings:
     default_per_turn: int = 1
     host_window: bool = True            # abrir el host en su propia ventana con autoplay (D-032)
     office_name: str | None = None      # nombre de la oficina; None = todavía no se preguntó (D-034)
+    auto_enabled: bool = True           # rocola automática encendida al empezar una memoria nueva (D-035)
+    auto_idle_hours: int = 3            # se detiene si pasan estas horas sin pedidos de personas
     feed_size: int = 50
     search_results: int = 8
 
@@ -59,6 +61,8 @@ def load_settings() -> Settings:
         default_per_turn=_env_int("DEFAULT_PER_TURN", 1, 1, 2),
         host_window=bool(_env_int("HOST_VENTANA", 1, 0, 1)),
         office_name=_office_name_from_env(),
+        auto_enabled=bool(_env_int("AUTOMATICA", 1, 0, 1)),
+        auto_idle_hours=_env_int("AUTOMATICA_HORAS", 3, 1, 24),
     )
 
 

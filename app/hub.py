@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import secrets
 import time
@@ -20,6 +21,7 @@ from fastapi import WebSocket
 
 from . import queue_logic as ql
 from .config import Settings
+from .memory import AUTO_NICK, AUTO_OWNER, MIN_LEARNED, SAME_ARTIST_PROB, Memory, Pick, artist_of
 from .queue_logic import Song
 from .state import AppState, NowPlaying
 from .youtube import VIDEO_ID_RE, VideoInfo, YouTubeError, parse_video_id
@@ -42,6 +44,11 @@ PLAYER_ERRORS = {
 class YouTubeLike(Protocol):
     async def search(self, query: str) -> list[VideoInfo]: ...
     async def get_video(self, video_id: str) -> VideoInfo: ...
+    async def mix(self, video_id: str) -> list[VideoInfo]: ...
+
+
+AUTO_NO_REPEAT_SEC = 3 * 60 * 60  # la rocola no repite lo que sonó en las últimas 3 h
+AUTO_MAX_FAILURES = 3            # canciones automáticas seguidas que fallan antes de detenerse
 
 
 class ClientError(Exception):
@@ -120,10 +127,18 @@ class Hub:
             "host_clear_queue": self.on_host_clear_queue,
             "host_set_per_turn": self.on_host_set_per_turn,
             "host_take_player": self.on_host_take_player,
+            "host_set_auto": self.on_host_set_auto,
+            "host_auto_now": self.on_host_auto_now,
+            "host_clear_memory": self.on_host_clear_memory,
         }
         # Conexión de host que reproduce el audio. Puede haber varias pestañas de host
         # abiertas, pero solo una suena; las demás quedan "en espera" (D-026).
         self.player: Connection | None = None
+        # Rocola automática (D-035)
+        self.rng = random.Random()
+        self._auto_task: asyncio.Task[None] | None = None
+        self._prefetch: Pick | None = None   # elegida de antemano mientras suena la última de la cola
+        self._auto_failures = 0
 
     # ================================================================== conexiones
 
@@ -217,6 +232,8 @@ class Hub:
                 "position": round(np.current_position(), 1),
                 "duration": np.duration,
                 "paused": np.paused,
+                "auto": np.song.owner_id == AUTO_OWNER,
+                "reason": np.reason,
             }
         return {
             "type": "state",
@@ -232,6 +249,7 @@ class Hub:
                 "name": self.settings.office_name or "",  # nombre de la oficina (D-034)
             },
             "host_online": self.player is not None,
+            "auto": self.auto_view(),
             # lo que sonó hace poco, para marcarlo en la búsqueda (no se puede volver a pedir aún)
             "recent": [{"video_id": h["video_id"], "played_at": h["played_at"]}
                        for h in st.history if now - h["played_at"] < window],
@@ -334,6 +352,8 @@ class Hub:
             added_at=time.time(),
         )
         ql.add_song(self.state.queue, song)
+        self.state.memory.touch()
+        self._auto_failures = 0
         self.event(f"{user.nick} agregó «{song.title}»", "add")
         if self.state.now_playing is None:
             await self.advance()
@@ -406,7 +426,10 @@ class Hub:
             await self._set_player(conn)
         else:
             await conn.send({"type": "player_command", "action": "standby"})
-        await self.broadcast_state()
+        if await self.maybe_auto():
+            await self.commit()
+        else:
+            await self.broadcast_state()
 
     async def on_host_take_player(self, conn: Connection, msg: dict[str, Any]) -> None:
         await self._set_player(conn)
@@ -436,15 +459,19 @@ class Hub:
         song = ql.next_song(st.queue)
         if song is None:
             st.now_playing = None
-            await self.send_to_player({"type": "player_command", "action": "stop"})
+            if not await self.maybe_auto():
+                await self.send_to_player({"type": "player_command", "action": "stop"})
             return
         now = time.time()
         nick = self.nick_of(song.owner_id)
         st.now_playing = NowPlaying(song=song, owner_nick=nick, started_at=now,
                                     duration=float(song.duration), updated_at=now)
         st.add_history(song, now)
+        st.memory.learn(song.video_id, song.title, song.channel, now)  # solo lo que piden personas
         self.event(f"Sonando «{song.title}», pedida por {nick}", "play")
         await self.send_to_player(self._load_command(st.now_playing))
+        if not ql.project_queue(st.queue):
+            self._spawn_auto()  # era la última de la cola: la rocola va eligiendo la siguiente
 
     def _is_current(self, song_id: Any) -> bool:
         np = self.state.now_playing
@@ -453,6 +480,8 @@ class Hub:
     async def on_player_ended(self, conn: Connection, msg: dict[str, Any]) -> None:
         if conn is not self.player or not self._is_current(msg.get("song_id")):
             return  # aviso repetido o de una canción vieja: se ignora
+        if self.state.now_playing and self.state.now_playing.song.owner_id == AUTO_OWNER:
+            self._auto_failures = 0
         await self.advance()
         await self.commit()
 
@@ -464,6 +493,12 @@ class Hub:
         code = msg.get("code")
         reason = PLAYER_ERRORS.get(code, f"error {code}") if isinstance(code, int) else "error desconocido"
         self.event(f"No se pudo reproducir «{np.song.title}» ({reason}). Se saltó.", "error")
+        if np.song.owner_id == AUTO_OWNER:
+            self.state.memory.ban(np.song.video_id)  # la rocola no la vuelve a elegir
+            self._auto_failures += 1
+            if self._auto_failures >= AUTO_MAX_FAILURES:
+                self.event("La rocola automática se detuvo: varias canciones seguidas no se pudieron "
+                           "reproducir. Vuelve cuando alguien pida una.", "auto")
         self.state.history = [h for h in self.state.history
                               if not (h["video_id"] == np.song.video_id and h["played_at"] == np.started_at)]
         await self.advance()
@@ -510,6 +545,8 @@ class Hub:
         if np is None:
             return
         self.event(f"El host saltó «{np.song.title}»", "skip")
+        if np.song.owner_id == AUTO_OWNER:  # no le gustó lo que eligió la rocola
+            self.state.memory.penalize(np.song.video_id, artist_of(np.song.title, np.song.channel))
         await self.advance()
         await self.commit()
 
@@ -554,6 +591,168 @@ class Hub:
             return
         ql.set_per_turn(self.state.queue, n)
         self.event(f"El host cambió a {n} {'canción' if n == 1 else 'canciones'} por turno", "settings")
+        await self.commit()
+
+    # ================================================================== rocola automática (D-035)
+
+    def auto_status(self) -> str:
+        mem = self.state.memory
+        if not mem.enabled:
+            return "off"
+        if not mem.ready:
+            return "learning"
+        if self._auto_failures >= AUTO_MAX_FAILURES:
+            return "failing"
+        if time.time() - mem.last_activity > self.settings.auto_idle_hours * 3600:
+            return "paused"
+        return "ready"
+
+    def auto_view(self) -> dict[str, Any]:
+        mem = self.state.memory
+        return {
+            "enabled": mem.enabled,
+            "status": self.auto_status(),
+            "learned": mem.learned,
+            "needed": MIN_LEARNED,
+            "top": mem.top_artists(5),
+            "idle_hours": self.settings.auto_idle_hours,
+            "busy": self._auto_task is not None and not self._auto_task.done(),
+        }
+
+    def _idle(self) -> bool:
+        return self.state.now_playing is None and not ql.project_queue(self.state.queue)
+
+    def _auto_exclude(self) -> set[str]:
+        """Lo que la rocola no puede elegir: lo que sonó hace poco, lo que está en la cola y lo que suena."""
+        st = self.state
+        now = time.time()
+        window = max(self.settings.repeat_window_min * 60, AUTO_NO_REPEAT_SEC)
+        exclude = {h["video_id"] for h in st.history if now - h["played_at"] < window}
+        exclude.update(s.video_id for s in ql.project_queue(st.queue))
+        if st.now_playing is not None:
+            exclude.add(st.now_playing.song.video_id)
+        return exclude
+
+    async def maybe_auto(self) -> bool:
+        """Si no suena nada y la cola está vacía, la rocola elige una canción.
+
+        Si ya la tenía elegida de antes, arranca enseguida y devuelve True. Si no, la busca en
+        segundo plano (tarda 1-2 s) y devuelve False. No guarda ni difunde: eso lo hace quien llama.
+        """
+        if not self._idle() or self.player is None or self.auto_status() != "ready":
+            return False
+        pick, self._prefetch = self._prefetch, None
+        if pick is not None and pick.info.video_id not in self._auto_exclude() | set(self.state.memory.banned):
+            await self._start_auto(pick)
+            return True
+        self._spawn_auto()
+        return False
+
+    def _spawn_auto(self) -> None:
+        if self.auto_status() != "ready" or self.player is None:
+            return
+        if self._auto_task is not None and not self._auto_task.done():
+            return
+        self._auto_task = asyncio.create_task(self._auto_run())
+
+    async def _auto_run(self) -> None:
+        try:
+            pick = await self._find_auto_pick()
+        except Exception:
+            log.exception("La rocola automática falló al elegir")
+            pick = None
+        finally:
+            self._auto_task = None
+        if self.auto_status() != "ready":
+            await self.broadcast_state()
+            return
+        if not self._idle():
+            self._prefetch = pick  # suena otra cosa: queda guardada para cuando termine
+            await self.broadcast_state()
+            return
+        if pick is None:
+            self._auto_failures += 1
+            self.event("La rocola no encontró qué poner. Prueba pidiendo una canción.", "auto")
+            await self.commit()
+            return
+        if self.player is not None:
+            await self._start_auto(pick)
+            await self.commit()
+
+    async def _find_auto_pick(self) -> Pick | None:
+        mem, rng = self.state.memory, self.rng
+        seed = mem.pick_seed(rng)
+        if seed is None:
+            return None
+        want_same = rng.random() < SAME_ARTIST_PROB
+        max_dur = self.settings.max_duration_sec
+        try:
+            candidates = await self.yt.mix(seed.video_id)
+        except YouTubeError:
+            candidates = []
+        pick = mem.choose(candidates, seed, want_same, rng, self._auto_exclude(), max_dur)
+        if pick is None or (want_same and not pick.same_artist):
+            # el Mix no trajo nada nuevo de ese artista: se busca el artista directamente
+            try:
+                more = await self.yt.search(seed.artist)
+            except YouTubeError:
+                more = []
+            extra = mem.choose(more, seed, True, rng, self._auto_exclude(), max_dur)
+            if extra is not None and (extra.same_artist or pick is None):
+                pick = extra
+        if pick is not None:
+            mem.chose(seed)
+        return pick
+
+    async def _start_auto(self, pick: Pick) -> None:
+        st, info = self.state, pick.info
+        now = time.time()
+        song = Song(song_id=uuid.uuid4().hex[:12], video_id=info.video_id, title=info.title,
+                    duration=info.duration or 0, owner_id=AUTO_OWNER, channel=info.channel,
+                    thumbnail=info.thumbnail, added_at=now)
+        st.now_playing = NowPlaying(song=song, owner_nick=AUTO_NICK, started_at=now,
+                                    duration=float(song.duration), updated_at=now, reason=pick.reason)
+        st.add_history(song, now)
+        self.event(f"La rocola puso «{song.title}», porque escucharon {pick.reason}", "auto")
+        await self.send_to_player(self._load_command(st.now_playing))
+
+    async def on_host_set_auto(self, conn: Connection, msg: dict[str, Any]) -> None:
+        on = msg.get("on")
+        if not isinstance(on, bool):
+            raise ClientError("bad_value", "Valor inválido.")
+        mem = self.state.memory
+        if on == mem.enabled:
+            return
+        mem.enabled = on
+        self._prefetch = None
+        if on:
+            mem.touch()  # encenderla cuenta como actividad: no arranca "en pausa"
+            self._auto_failures = 0
+        self.event(f"El host {'activó' if on else 'apagó'} la rocola automática", "auto")
+        if on:
+            await self.maybe_auto()
+        await self.commit()
+
+    async def on_host_auto_now(self, conn: Connection, msg: dict[str, Any]) -> None:
+        mem = self.state.memory
+        if not mem.enabled:
+            raise ClientError("auto_off", "Primero activa la rocola automática.")
+        if not mem.ready:
+            faltan = MIN_LEARNED - mem.learned
+            raise ClientError("auto_learning", f"La rocola todavía está aprendiendo: faltan {_canciones(faltan)} pedidas.")
+        if not self._idle():
+            raise ClientError("auto_busy", "Ya hay música: la rocola elige cuando la cola se vacía.")
+        mem.touch()
+        self._auto_failures = 0
+        if self.player is None:
+            raise ClientError("no_player", "No hay ninguna ventana del host reproduciendo.")
+        await self.maybe_auto()
+        await self.commit()
+
+    async def on_host_clear_memory(self, conn: Connection, msg: dict[str, Any]) -> None:
+        self.state.memory.clear()
+        self._prefetch = None
+        self.event("El host borró la memoria de la rocola: vuelve a aprender desde cero", "auto")
         await self.commit()
 
     # ================================================================== utilidades

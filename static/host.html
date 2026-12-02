@@ -120,6 +120,30 @@
         </div>
       </section>
 
+      <!-- Rocola automática (D-035) -->
+      <section class="auto-card" id="autoCard" aria-labelledby="h-auto">
+        <div class="auto-head">
+          <span class="auto-ico" aria-hidden="true">🤖</span>
+          <div class="auto-title">
+            <div class="eyebrow" id="h-auto">Rocola automática</div>
+            <p class="auto-status" id="autoStatus"></p>
+          </div>
+          <button class="switch" id="autoSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="h-auto"><i></i></button>
+        </div>
+        <div class="auto-learn" id="autoLearn" hidden>
+          <div class="bar"><div class="fill" id="autoLearnFill"></div></div>
+          <span id="autoLearnText"></span>
+        </div>
+        <div class="auto-artists" id="autoArtists" hidden></div>
+        <div class="auto-actions" id="autoActions">
+          <button class="btn btn-primary btn-sm" id="autoNowBtn" type="button" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+            Que elija ahora
+          </button>
+          <button class="btn btn-ghost btn-sm" id="autoClearBtn" type="button" hidden>Borrar memoria</button>
+        </div>
+      </section>
+
       <section class="panel" data-panel="queue" aria-labelledby="h-queue">
         <div class="panel-head"><h2 id="h-queue">Cola</h2><span class="meta" id="queueMeta"></span></div>
         <div id="queueArea"></div>

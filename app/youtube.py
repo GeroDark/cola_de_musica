@@ -143,6 +143,26 @@ class YouTubeClient:
         self._remember(info)
         return info
 
+    async def mix(self, video_id: str) -> list[VideoInfo]:
+        """El "Mix" de YouTube de un video: canciones parecidas, del mismo artista y estilo (D-035)."""
+        async with self._sem:
+            infos = await asyncio.to_thread(self._mix_sync, video_id)
+        for info in infos:
+            self._remember(info)
+        return infos
+
+    def _mix_sync(self, video_id: str) -> list[VideoInfo]:
+        opts = {**_BASE_OPTS, "extract_flat": "in_playlist", "noplaylist": False, "playlistend": 30}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                data = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}",
+                                        download=False)
+        except Exception as exc:
+            log.warning("No se pudo leer el Mix de %s: %s", video_id, exc)
+            raise YouTubeError("No se pudieron buscar canciones parecidas.") from exc
+        entries = (data or {}).get("entries") or []
+        return [info for e in entries if e and (info := _info_from_entry(e))]
+
     def _search_sync(self, query: str) -> list[VideoInfo]:
         opts = {**_BASE_OPTS, "extract_flat": "in_playlist"}
         try:

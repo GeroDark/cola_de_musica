@@ -27,6 +27,8 @@ class FakeYouTube:
         self.videos["justo000001"] = VideoInfo("justo000001", "Justo 10 min", 600, "Canal", "")
         self.videos["envivo00001"] = VideoInfo("envivo00001", "Radio 24/7", None, "Canal", "", is_live=True)
         self.videos["sindur00001"] = VideoInfo("sindur00001", "Sin duración", None, "Canal", "")
+        self.mix_result: list[VideoInfo] = []
+        self.mix_calls: list[str] = []
 
     async def search(self, query: str) -> list[VideoInfo]:
         return list(self.videos.values())[:8]
@@ -36,11 +38,17 @@ class FakeYouTube:
             raise YouTubeError("No se encontró el video o no está disponible.")
         return self.videos[video_id]
 
+    async def mix(self, video_id: str) -> list[VideoInfo]:
+        self.mix_calls.append(video_id)
+        return list(self.mix_result)
+
 
 VID = [f"vid{i:08d}" for i in range(10)]
 
 
 def make_client(data_file: Path, **overrides) -> TestClient:
+    # la rocola automática (D-035) se prueba aparte: en el resto de los tests queda apagada
+    overrides = {"auto_enabled": False, **overrides}
     settings = Settings(data_file=data_file, host_token=TOKEN, public_host="192.168.1.50", **overrides)
     return TestClient(create_app(settings, yt=FakeYouTube()))
 
@@ -577,3 +585,200 @@ def test_el_estado_lleva_el_nombre_de_la_oficina(data_file: Path):
 def test_sin_nombre_de_oficina(client: TestClient):
     with client.websocket_connect("/ws") as ws:
         assert recv_until(ws, "state")["settings"]["name"] == ""
+
+
+# ------------------------------------------------------------------ rocola automática (Fase I, D-035)
+
+MIX_SAME = [VideoInfo(f"mixsame000{i}", f"Canal - Otro tema {i}", 200, "Canal", "") for i in range(1, 4)]
+MIX_OTHER = [VideoInfo(f"mixotro000{i}", f"Banda B - Parecida {i}", 200, "Banda B", "") for i in range(1, 4)]
+
+
+def auto_client(data_file: Path) -> TestClient:
+    client = make_client(data_file, auto_enabled=True)
+    client.app.state.hub.yt.mix_result = MIX_SAME + MIX_OTHER
+    return client
+
+
+def next_load(host) -> dict:
+    """Siguiente comando "load" del reproductor (ignora estados y otros mensajes)."""
+    for _ in range(60):
+        msg = host.receive_json()
+        if msg["type"] == "player_command" and msg["action"] == "load":
+            return msg
+    raise AssertionError("No llegó ningún load")
+
+
+def play_through(host, ana, videos: list[str]) -> dict:
+    """Ana pide las canciones y el host las deja terminar una por una. Devuelve el último estado del host."""
+    for v in videos:
+        ana.send_json({"type": "add_song", "video_id": v})
+        wait_state(ana, lambda st, v=v: v in all_videos(st))
+    sid = None
+    for _ in videos:
+        sid = next_load(host)["song_id"]
+        host.send_json({"type": "player_ended", "song_id": sid})
+    return wait_state(host, lambda st: not st["now_playing"] or st["now_playing"]["song_id"] != sid)
+
+
+def is_auto(st: dict) -> bool:
+    return st["now_playing"] is not None and st["now_playing"]["auto"]
+
+
+def wait_auto(host, state: dict | None = None) -> dict:
+    """Estado con una canción de la rocola. Si ``state`` ya la tiene, no espera más."""
+    return state if state is not None and is_auto(state) else wait_state(host, is_auto)
+
+
+def test_mientras_aprende_no_pone_nada(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        state = play_through(host, ana, VID[:2])
+        assert state["now_playing"] is None
+        assert state["auto"]["status"] == "learning" and state["auto"]["learned"] == 2
+        assert client.app.state.hub.yt.mix_calls == []
+
+
+def test_con_la_cola_vacia_la_rocola_elige_sola(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        state = wait_auto(host, play_through(host, ana, VID[:3]))
+        np = state["now_playing"]
+        assert np["video_id"] in {v.video_id for v in MIX_SAME + MIX_OTHER} | set(VID[3:8])
+        assert np["owner_nick"] == "la rocola" and np["reason"] == "Canal"
+        assert any("La rocola puso" in e["text"] and e["kind"] == "auto" for e in state["feed"])
+        assert state["auto"]["learned"] == 3 and state["auto"]["top"] == ["Canal"]
+        # el reproductor recibió la canción
+        assert client.app.state.hub.state.now_playing.song.video_id == np["video_id"]
+        # al terminar, elige otra; la memoria no aprende de lo que pone la rocola
+        host.send_json({"type": "player_ended", "song_id": np["song_id"]})
+        state = wait_state(host, lambda st: st["now_playing"] and st["now_playing"]["auto"]
+                           and st["now_playing"]["song_id"] != np["song_id"])
+        assert state["now_playing"]["video_id"] != np["video_id"]
+        assert state["auto"]["learned"] == 3
+
+
+def test_si_alguien_pide_su_cancion_va_despues_sin_cortar(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        auto_np = wait_auto(host, play_through(host, ana, VID[:3]))["now_playing"]
+        ana.send_json({"type": "add_song", "video_id": VID[5]})
+        state = wait_state(ana, lambda st: VID[5] in all_videos(st))
+        assert state["now_playing"]["song_id"] == auto_np["song_id"]  # no se corta
+        assert [s["video_id"] for s in state["queue"]] == [VID[5]]
+        host.send_json({"type": "player_ended", "song_id": auto_np["song_id"]})
+        state = wait_state(host, lambda st: st["now_playing"] and st["now_playing"]["video_id"] == VID[5])
+        assert state["now_playing"]["auto"] is False and state["auto"]["learned"] == 4
+
+
+def test_si_el_host_salta_una_automatica_no_vuelve(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        np = wait_auto(host, play_through(host, ana, VID[:3]))["now_playing"]
+        host.send_json({"type": "host_skip"})
+        wait_state(host, lambda st: st["now_playing"] and st["now_playing"]["song_id"] != np["song_id"])
+        mem = client.app.state.hub.state.memory
+        assert np["video_id"] in mem.banned and len(mem.skips) == 1
+
+
+def test_apagar_y_encender_la_rocola_automatica(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        host.send_json({"type": "host_set_auto", "on": False})
+        wait_state(host, lambda st: st["auto"]["enabled"] is False)
+        state = play_through(host, ana, VID[:3])
+        assert state["now_playing"] is None and state["auto"]["status"] == "off"
+        host.send_json({"type": "host_set_auto", "on": True})
+        state = wait_auto(host)
+        assert any("activó la rocola automática" in e["text"] for e in state["feed"])
+
+
+def test_se_detiene_tras_horas_sin_pedidos_y_el_host_la_reactiva(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        hub = client.app.state.hub
+        hub.settings = Settings(**{**hub.settings.__dict__, "auto_enabled": True})
+        host.send_json({"type": "host_set_auto", "on": False})
+        wait_state(host, lambda st: st["auto"]["enabled"] is False)
+        play_through(host, ana, VID[:3])
+        hub.state.memory.last_activity -= 4 * 3600  # nadie pidió nada en 4 h
+        host.send_json({"type": "host_set_per_turn", "n": 2})  # cualquier cosa que mande el estado
+        state = wait_state(host, lambda st: st["settings"]["per_turn"] == 2)
+        assert state["auto"]["enabled"] is False
+        hub.state.memory.enabled = True
+        host.send_json({"type": "host_set_per_turn", "n": 1})
+        state = wait_state(host, lambda st: st["settings"]["per_turn"] == 1)
+        assert state["auto"]["status"] == "paused" and state["now_playing"] is None
+        host.send_json({"type": "host_auto_now"})
+        state = wait_auto(host)
+        assert state["auto"]["status"] == "ready"
+
+
+def test_que_elija_ahora_avisa_si_no_puede(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host:
+        join_host(host)
+        host.send_json({"type": "host_auto_now"})
+        err = recv_until(host, "error")
+        assert err["code"] == "auto_learning" and "faltan 3 canciones" in err["message"]
+
+
+def test_si_fallan_varias_seguidas_se_detiene(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        state = play_through(host, ana, VID[:3])
+        for i in range(3):
+            np = wait_auto(host, state)["now_playing"]
+            host.send_json({"type": "player_error", "song_id": np["song_id"], "code": 150})
+            state = wait_state(host, lambda st, sid=np["song_id"]: not st["now_playing"]
+                               or st["now_playing"]["song_id"] != sid)
+        assert state["now_playing"] is None and state["auto"]["status"] == "failing"
+        assert len(client.app.state.hub.state.memory.banned) == 3
+        assert any("se detuvo" in e["text"] for e in state["feed"])
+        # vuelve cuando alguien pide una
+        ana.send_json({"type": "add_song", "video_id": VID[6]})
+        state = wait_state(ana, lambda st: st["auto"]["status"] == "ready")
+
+
+def test_borrar_la_memoria_desde_el_host(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        host.send_json({"type": "host_set_auto", "on": False})
+        play_through(host, ana, VID[:3])
+        host.send_json({"type": "host_clear_memory"})
+        state = wait_state(host, lambda st: st["auto"]["learned"] == 0)
+        assert state["auto"]["top"] == [] and any("borró la memoria" in e["text"] for e in state["feed"])
+
+
+def test_solo_el_host_maneja_la_rocola_automatica(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as ana:
+        join(ana, "cliente-ana-0001", "Ana")
+        for kind in ("host_set_auto", "host_auto_now", "host_clear_memory"):
+            ana.send_json({"type": kind, "on": False})
+            assert recv_until(ana, "error")["code"] == "forbidden"
+
+
+def test_la_memoria_sobrevive_un_reinicio(data_file: Path):
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as host, \
+            client.websocket_connect("/ws") as ana:
+        join_host(host)
+        join(ana, "cliente-ana-0001", "Ana")
+        host.send_json({"type": "host_set_auto", "on": False})
+        play_through(host, ana, VID[:3])
+    with auto_client(data_file) as client, client.websocket_connect("/ws") as ws:
+        state = recv_until(ws, "state")
+        assert state["auto"]["learned"] == 3 and state["auto"]["enabled"] is False

@@ -34,7 +34,8 @@ def make_qr_svg(data: str) -> str:
 def create_app(settings: Settings | None = None, yt: YouTubeLike | None = None) -> FastAPI:
     settings = settings or load_settings()
     state = AppState(settings.data_file, feed_size=settings.feed_size,
-                     default_per_turn=settings.default_per_turn, env_token=settings.host_token)
+                     default_per_turn=settings.default_per_turn, env_token=settings.host_token,
+                     auto_enabled=settings.auto_enabled)
     hub = Hub(settings, state, yt or YouTubeClient(results=settings.search_results))
     share_url = f"http://{settings.public_host or get_local_ip()}:{settings.port}"
 
